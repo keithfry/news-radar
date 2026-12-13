@@ -1,6 +1,7 @@
-"""`newsradar tune`: the daily run that judges the day's ad-gate and dedup
-decisions, gates a candidate against the live versions, applies what passes,
-and writes a report.
+"""`newsradar tune`: the run that judges the ad-gate and dedup decisions
+recorded on one or more days, gates a candidate against the live versions,
+applies what passes, and writes a report. A run that finishes without an error
+deletes the evidence it tuned on; a failed run keeps it for a rerun.
 
 Both gates run before either part is applied. Any failed judge, second
 opinion, candidate build or gate call means nothing is applied for either
@@ -40,7 +41,7 @@ from newsradar.ad_detector.update_modelfile import (
 from newsradar.claude_cli import ClaudeCallError
 from newsradar.config import Config
 from newsradar.ollama_cli import OllamaNotFoundError, ollama_bin
-from newsradar.tuning.evidence import AdRecord, load_day, prune_evidence
+from newsradar.tuning.evidence import AdRecord, delete_evidence, evidence_dates, load_days, prune_evidence
 from newsradar.tuning.gate import KEPT_AD_FIX_RATIO, GateError
 from newsradar.tuning.gating import MAX_BLOCKERS_FOR_SECOND_OPINION, _GateSteps
 from newsradar.tuning.judge import (
@@ -205,8 +206,10 @@ def _modelfile_problem(*texts: str) -> str | None:
 
 class _Tuner(_GateSteps):
     def __init__(self, config: Config, date: str, report: _Report, outcome: TuneOutcome,
-                 log: Callable[[str], None] = lambda s: None, seed_dir: Path | None = None):
+                 log: Callable[[str], None] = lambda s: None, seed_dir: Path | None = None,
+                 dates: list[str] | None = None):
         self.config = config
+        self.dates = dates or [date]
         self.seed_dir = Path(seed_dir) if seed_dir else None
         self.seed_examples: list[dict] = []  # sanitized seed examples in the candidate
         self.tuning = config.tuning
@@ -221,13 +224,14 @@ class _Tuner(_GateSteps):
 
     def run(self) -> None:
         seed_examples, seed_rules = load_seed(self.seed_dir) if self.seed_dir else ([], [])
-        ads, dedups, bad = load_day(self.tuning.data_dir, self.date)
+        ads, dedups, bad = load_days(self.tuning.data_dir, self.dates)
         self.rep.bad_lines = bad
         if not ads and not dedups:
             self.rep.no_evidence = True
-            self.log(f"tune {self.date}: no evidence for this date")
+            self.log(f"tune {self.date}: no evidence {self.rep.span()}")
             return
-        self.log(f"tune {self.date}: loaded {len(ads)} ad records and {len(dedups)} dedup batches")
+        self.log(f"tune {self.date}: loaded {len(ads)} ad records and {len(dedups)} dedup batches "
+                 f"{self.rep.span()}")
         self._preflight()
 
         records = self._select_ads(ads)
@@ -570,8 +574,13 @@ class _Tuner(_GateSteps):
 
 
 def run_tune(config: Config, date: str, log: Callable[[str], None] | None = None,
-             seed_dir: Path | None = None) -> TuneOutcome:
-    """Run the daily tune for date. Never raises: every failure ends up in the report.
+             seed_dir: Path | None = None, days: int = 1) -> TuneOutcome:
+    """Tune from the evidence of the days days ending on date. The report,
+    snapshot and learned examples carry date. Never raises once it starts:
+    every failure ends up in the report. Raises ValueError when days < 1.
+
+    A run that ends without an error deletes the evidence folders it read,
+    whether or not the gates accepted a change. A failed run keeps them.
 
     seed_dir holds learned_ad_examples.json and/or learned_ad_rules.txt to
     propose alongside the judge's findings. The seed goes through the gate and
@@ -582,10 +591,12 @@ def run_tune(config: Config, date: str, log: Callable[[str], None] | None = None
     if log is None:
         from newsradar.cli import log as scan_log
         log = scan_log
+    dates = evidence_dates(date, days)
     store = TuningStore(config.tuning.data_dir)
-    report = _Report(date=date, config_path=config.config_path, seed_dir=Path(seed_dir) if seed_dir else None)
+    report = _Report(date=date, config_path=config.config_path, seed_dir=Path(seed_dir) if seed_dir else None,
+                     dates=dates)
     outcome = TuneOutcome(False, False, "", store.report_path(date))
-    tuner = _Tuner(config, date, report, outcome, log, seed_dir)
+    tuner = _Tuner(config, date, report, outcome, log, seed_dir, dates)
     try:
         tuner.run()
     except PreflightError as exc:
@@ -603,6 +614,14 @@ def run_tune(config: Config, date: str, log: Callable[[str], None] | None = None
         outcome.ads_applied = outcome.dedup_applied = False
 
     log(f"tune {date}: cleaning up and pruning old evidence")
+    if report.error:
+        report.cleanup_lines.append(f"- Kept the evidence for a rerun ({report.span()}).")
+    elif not report.no_evidence:
+        try:
+            deleted = delete_evidence(config.tuning.data_dir, dates)
+            report.cleanup_lines.append(f"- Deleted the evidence this run tuned on: {', '.join(deleted)}.")
+        except Exception as exc:
+            report.cleanup_lines.append(f"- Could not delete the evidence this run tuned on: {exc}")
     if tuner.candidate_attempted:
         try:
             remove_ollama_model(tuner.candidate)

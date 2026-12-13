@@ -46,6 +46,7 @@ class _DedupPlan:
 class _Report:
     date: str
     config_path: Path
+    dates: list[str] = field(default_factory=list)  # the evidence days, oldest first
     no_evidence: bool = False
     bad_lines: int = 0
     judged_ads: int = 0
@@ -75,6 +76,11 @@ class _Report:
     undo_status: str = ""
     dedup_status: str = "no change proposed"
 
+    def span(self) -> str:
+        """The evidence days in words: "for 2026-11-23" or "from 2026-11-17 to 2026-11-23"."""
+        dates = self.dates or [self.date]
+        return f"for {dates[0]}" if len(dates) == 1 else f"from {dates[0]} to {dates[-1]}"
+
     def summary(self, path: Path) -> str:
         if self.no_evidence:
             return f"tune {self.date}: no evidence, nothing to tune; report {path}"
@@ -103,7 +109,7 @@ class _Report:
         if self.no_evidence:
             extra = f" ({self.bad_lines} bad evidence lines skipped)" if self.bad_lines else ""
             seed = f" The seed in {self.seed_dir} was not used." if self.seed_dir else ""
-            return f"Tuning report {self.date}: no evidence for this day, nothing to tune{extra}.{seed}\n"
+            return f"Tuning report {self.date}: no evidence {self.span()}, nothing to tune{extra}.{seed}\n"
 
         out = [f"# Tuning report {self.date}", ""]
         if self.error:
@@ -111,7 +117,9 @@ class _Report:
         else:
             out += [f"Ads: {self.ads_status}. Dedup: {self.dedup_status}.", ""]
 
+        dates = self.dates or [self.date]
         out += ["## Evidence", "",
+                f"- Days: {dates[0]} to {dates[-1]}." if len(dates) > 1 else f"- Day: {dates[0]}.",
                 f"- Ad-gate decisions judged: {self.judged_ads}.",
                 f"- Decisions over the cap of items per run: {self.over_cap}.",
                 f"- Dedup batches judged: {self.dedup_batches}.",

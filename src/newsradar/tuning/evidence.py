@@ -101,7 +101,14 @@ class EvidenceRecorder:
 
 
 def load_day(data_dir: Path, date: str) -> tuple[list[AdRecord], list[DedupRecord], int]:
-    """Load a day's records. The last record per key wins. Returns bad lines skipped.
+    """Load one day's records. See load_days."""
+    return load_days(data_dir, [date])
+
+
+def load_days(data_dir: Path, dates: list[str]) -> tuple[list[AdRecord], list[DedupRecord], int]:
+    """Load the records of every day in dates, oldest first. The last record
+    per key wins, so an item seen on several days counts once, with its latest
+    verdict. Returns bad lines skipped.
 
     Evidence written before the title-phrase check was removed can hold ad
     records with verdict "heuristic". They are skipped and not counted.
@@ -109,31 +116,54 @@ def load_day(data_dir: Path, date: str) -> tuple[list[AdRecord], list[DedupRecor
     ads: dict[str, AdRecord] = {}
     dedups: dict[str, DedupRecord] = {}
     bad = 0
-    day_dir = Path(data_dir) / "evidence" / date
-    if not day_dir.is_dir():
-        return [], [], 0
     ad_fields = {f.name for f in fields(AdRecord)}
     dedup_fields = {f.name for f in fields(DedupRecord)}
-    for path in sorted(day_dir.glob("*.jsonl")):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            try:
-                obj = json.loads(line)
-                kind = obj.get("kind")
-                if kind == "ad" and obj.get("verdict") == "heuristic":
+    for date in sorted(dates):
+        day_dir = Path(data_dir) / "evidence" / date
+        if not day_dir.is_dir():
+            continue
+        for path in sorted(day_dir.glob("*.jsonl")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
                     continue
-                if kind == "ad":
-                    rec = AdRecord(**{k: v for k, v in obj.items() if k in ad_fields})
-                    ads[rec.key] = rec
-                elif kind == "dedup":
-                    drec = DedupRecord(**{k: v for k, v in obj.items() if k in dedup_fields})
-                    dedups[drec.key] = drec
-                else:
+                try:
+                    obj = json.loads(line)
+                    kind = obj.get("kind")
+                    if kind == "ad" and obj.get("verdict") == "heuristic":
+                        continue
+                    if kind == "ad":
+                        rec = AdRecord(**{k: v for k, v in obj.items() if k in ad_fields})
+                        ads.pop(rec.key, None)  # re-insert so the order follows the latest sighting
+                        ads[rec.key] = rec
+                    elif kind == "dedup":
+                        drec = DedupRecord(**{k: v for k, v in obj.items() if k in dedup_fields})
+                        dedups.pop(drec.key, None)
+                        dedups[drec.key] = drec
+                    else:
+                        bad += 1
+                except (ValueError, TypeError, AttributeError):
                     bad += 1
-            except (ValueError, TypeError, AttributeError):
-                bad += 1
     return list(ads.values()), list(dedups.values()), bad
+
+
+def evidence_dates(end: str, days: int) -> list[str]:
+    """The days dates from end - days + 1 through end, oldest first."""
+    if days < 1:
+        raise ValueError(f"days must be at least 1, got {days}")
+    last = _date.fromisoformat(end)
+    return [(last - timedelta(days=n)).isoformat() for n in range(days - 1, -1, -1)]
+
+
+def delete_evidence(data_dir: Path, dates: list[str]) -> list[str]:
+    """Delete the evidence folders of the given days. Returns the dates removed."""
+    root = Path(data_dir) / "evidence"
+    removed: list[str] = []
+    for date in sorted(dates):
+        d = root / date
+        if d.is_dir():
+            shutil.rmtree(d)
+            removed.append(date)
+    return removed
 
 
 def prune_evidence(data_dir: Path, today: str, keep_days: int) -> list[str]:

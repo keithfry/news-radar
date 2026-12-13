@@ -61,9 +61,12 @@ Schema per example:
 
 ## Daily Tuner
 
-`newsradar tune --config <config> [--date YYYY-MM-DD] [--include-seed DIR] [--rebuild] [--rollback YYYY-MM-DD]`
-reviews one day of ad-gate and dedup decisions, asks a judge model (Claude) to find
-mistakes, and applies a change only if it passes a regression gate. It runs only when
+`newsradar tune --config <config> [--date YYYY-MM-DD] [--days N] [--include-seed DIR] [--rebuild] [--rollback YYYY-MM-DD]`
+reviews the ad-gate and dedup decisions from the N days ending on `--date` (default 1),
+asks a judge model (Claude) to find mistakes, and applies a change only if it passes a
+regression gate. With `--days 7`, a weekly run covers the whole week. An item seen on
+several days counts once, with its latest verdict. Raise `max_items_per_run` and
+`max_gate_today_cases` to fit the larger window. It runs only when
 `[tuning] enabled = true` in the config. A tuner failure never changes the exit status
 of `run-agent.sh`.
 
@@ -83,8 +86,10 @@ repo. `.gitignore` excludes it, so learned data is never committed.
 | `data/tuning/build/` | Scratch space for candidate builds, deleted at the end of each run |
 
 Learned example links are cut to `scheme://host/` and summaries to 200 characters,
-so nothing sensitive from a URL is stored. Evidence, snapshots and reports older than
-`evidence_days` (30) are deleted. The newest snapshot is always kept.
+so nothing sensitive from a URL is stored. A run that ends without an error deletes the
+evidence days it tuned on, whether or not a gate accepted a change. A failed run keeps
+them for a rerun. Evidence, snapshots and reports older than `evidence_days` (30) are
+deleted. The newest snapshot is always kept.
 
 ### Kept ads
 

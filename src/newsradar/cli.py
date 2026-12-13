@@ -14,6 +14,7 @@ Usage:
     newsradar --config config.toml --refresh-token              # re-authenticate with Gmail, then exit
     newsradar ad-detector install                                # install the ad-detector Ollama model
     newsradar tune --config config.toml [--date YYYY-MM-DD]       # tune the ad gate and dedup from the day's evidence
+    newsradar tune --config config.toml --days 7                  # tune from the last 7 days' evidence
     newsradar tune --config config.toml --include-seed DIR        # also propose the seed files in DIR through the gate
     newsradar tune --config config.toml --rebuild                 # rebuild ad-detector from base plus learned data
     newsradar tune --config config.toml --rollback YYYY-MM-DD     # restore that day's snapshot and rebuild
@@ -640,6 +641,8 @@ def _build_parser() -> argparse.ArgumentParser:
     tune_parser = subparsers.add_parser("tune", help="Tune the ad gate and dedup check from the day's evidence")
     tune_parser.add_argument("--config", type=str, required=True, help="Path to the news-radar TOML config file")
     tune_parser.add_argument("--date", type=_iso_date, default=None, help="Evidence date YYYY-MM-DD (default: today in ET)")
+    tune_parser.add_argument("--days", type=_positive_int, default=1, metavar="N",
+                             help="Tune from the evidence of the N days ending on --date (default: 1)")
     tune_parser.add_argument("--include-seed", type=Path, default=None, metavar="DIR",
                              help="Propose the learned_ad_examples.json and learned_ad_rules.txt in DIR "
                                   "with the day's findings; they are saved only if the gate accepts")
@@ -660,6 +663,16 @@ def _iso_date(value: str) -> str:
     return value
 
 
+def _positive_int(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"expected a whole number of 1 or more, got {value!r}")
+    return n
+
+
 def _one_line(exc: BaseException) -> str:
     return " ".join(str(exc).split()).rstrip(".")
 
@@ -669,6 +682,8 @@ def _run_tune_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
 
     if args.include_seed and (args.rebuild or args.rollback):
         parser.error("--include-seed goes with a daily run, not --rebuild or --rollback")
+    if args.days != 1 and (args.rebuild or args.rollback):
+        parser.error("--days goes with a tune run, not --rebuild or --rollback")
     config = load_config(args.config)
     if args.rebuild:
         try:
@@ -697,7 +712,8 @@ def _run_tune_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
     if not config.tuning.enabled:
         print("Tuning is off ([tuning] enabled = false); nothing to do.")
         return
-    tuner.run_tune(config, args.date or datetime.now(ET).strftime("%Y-%m-%d"), seed_dir=args.include_seed)
+    tuner.run_tune(config, args.date or datetime.now(ET).strftime("%Y-%m-%d"), seed_dir=args.include_seed,
+                   days=args.days)
 
 
 def _add_run_args(parser: argparse.ArgumentParser) -> None:

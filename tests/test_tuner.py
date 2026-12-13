@@ -353,14 +353,59 @@ def test_candidate_model_removed_and_old_evidence_pruned(cfg, evidence, fakes):
     run_tune(cfg, DATE, log=lambda s: None)
     assert CANDIDATE in fakes.installed and fakes.removed == [CANDIDATE]
     root = cfg.tuning.data_dir / "evidence"
-    assert not (root / "2026-10-01").exists() and (root / DATE).exists()
+    assert not (root / "2026-10-01").exists()
+
+
+def write_day(cfg, date, records):
+    day = cfg.tuning.data_dir / "evidence" / date
+    day.mkdir(parents=True, exist_ok=True)
+    (day / "AI.jsonl").write_text("".join(json.dumps({"kind": "ad", **asdict(r), "date": date}) + "\n"
+                                          for r in records))
+    return day
+
+
+def test_days_window_judges_every_day_and_deletes_them(cfg, evidence, fakes):
+    fakes.candidate_fixes_today_mistake()
+    earlier = write_day(cfg, "2026-11-22", [ad_rec("k_mon_aaaaaaa", "not_ad", "Monday news", source="Decoder")])
+    outside = write_day(cfg, "2026-11-21", [ad_rec("k_out_aaaaaaa", "not_ad", "Too old", source="Decoder")])
+    out = run_tune(cfg, DATE, log=lambda s: None, days=2)
+    judged = {r.key for r in fakes.judged}
+    assert "k_mon_aaaaaaa" in judged and "k_fp_aaaaaaaa" in judged and "k_out_aaaaaaa" not in judged
+    assert not evidence.exists() and not earlier.exists() and outside.exists()
+    text = out.report_path.read_text()
+    assert "2026-11-22 to 2026-11-23" in text and "Deleted the evidence this run tuned on: 2026-11-22, 2026-11-23" in text
+
+
+def test_successful_run_deletes_the_evidence_it_tuned_on(cfg, evidence, fakes):
+    fakes.candidate_breaks_a_base_example()  # rejected is still a finished run
+    run_tune(cfg, DATE, log=lambda s: None)
+    assert not evidence.exists()
+
+
+def test_failed_run_keeps_its_evidence_for_a_rerun(cfg, evidence, fakes):
+    fakes.judge_error = JudgeError("rate limited")
+    out = run_tune(cfg, DATE, log=lambda s: None)
+    assert evidence.exists() and "Kept the evidence for a rerun" in out.report_path.read_text()
+
+
+def test_no_evidence_in_a_window_says_so(cfg):
+    text = run_tune(cfg, DATE, log=lambda s: None, days=7).report_path.read_text()
+    assert "no evidence from 2026-11-17 to 2026-11-23" in text
+
+
+def test_days_must_be_at_least_one(cfg):
+    with pytest.raises(ValueError):
+        run_tune(cfg, DATE, log=lambda s: None, days=0)
 
 
 def test_cli_tune_subcommand_parses():
     p = cli._build_parser()
     a = p.parse_args(["tune", "--config", "c.toml", "--date", DATE])
     assert a.command == "tune" and a.config == "c.toml" and a.date == DATE
-    assert not a.rebuild and a.rollback is None
+    assert not a.rebuild and a.rollback is None and a.days == 1
+    assert p.parse_args(["tune", "--config", "c.toml", "--days", "7"]).days == 7
+    with pytest.raises(SystemExit):
+        p.parse_args(["tune", "--config", "c.toml", "--days", "0"])
     assert p.parse_args(["tune", "--config", "c.toml", "--rebuild"]).rebuild
     assert p.parse_args(["tune", "--config", "c.toml", "--rollback", DATE]).rollback == DATE
     with pytest.raises(SystemExit):
@@ -775,7 +820,10 @@ def test_cli_parses_include_seed(cfg, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["newsradar", "tune", "--config", str(cfg.config_path),
                                       "--date", DATE, "--include-seed", "/s"])
     cli.main()
-    assert seen == {"seed_dir": Path("/s")}
+    assert seen == {"seed_dir": Path("/s"), "days": 1}
+    monkeypatch.setattr(sys, "argv", ["newsradar", "tune", "--config", str(cfg.config_path), "--days", "7"])
+    cli.main()
+    assert seen["days"] == 7
     monkeypatch.setattr(sys, "argv", ["newsradar", "tune", "--config", str(cfg.config_path),
                                       "--rebuild", "--include-seed", "/s"])
     with pytest.raises(SystemExit):
@@ -1236,6 +1284,7 @@ def test_gate_samples_passed_records_up_to_the_cap_and_keeps_mistakes_and_remova
     cfg.tuning.max_gate_today_cases = 25  # 3 always scored, so 22 of the 30 passed records
     fakes.judge_proposes_ad_example()  # k_ok, which the gate kept, is now a missed ad
     fakes.candidate_fixes_today_mistake()
+    saved = {f.name: f.read_text() for f in evidence.iterdir()}  # the run deletes what it tuned on
     out = run_tune(cfg, DATE, log=lambda s: None)
     gated = {c for c in fakes.ad_case_ids if c.startswith("today:")}
     sampled = gated - ALWAYS
@@ -1244,6 +1293,9 @@ def test_gate_samples_passed_records_up_to_the_cap_and_keeps_mistakes_and_remova
 
     fakes.ad_case_ids.clear()
     shutil.rmtree(store(cfg).root)  # forget the first run's examples, so the rerun gates again
+    evidence.mkdir(parents=True)
+    for name, text in saved.items():
+        (evidence / name).write_text(text)
     run_tune(cfg, DATE, log=lambda s: None)
     assert {c for c in fakes.ad_case_ids if c.startswith("today:k_n")} == sampled  # same sample every run
 

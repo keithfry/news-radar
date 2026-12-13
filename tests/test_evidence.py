@@ -9,7 +9,7 @@ import pytest
 
 from newsradar import cli
 from newsradar.config import load_config
-from newsradar.tuning.evidence import EvidenceRecorder, load_day, prune_evidence
+from newsradar.tuning.evidence import EvidenceRecorder, delete_evidence, load_day, load_days, prune_evidence
 
 from conftest import EXAMPLE_CONFIG
 
@@ -54,6 +54,26 @@ def test_prune_removes_days_older_than_keep(tmp_path):
     for d in ("2026-10-20", "2026-10-25", DATE):
         (tmp_path / "evidence" / d).mkdir(parents=True)
     assert prune_evidence(tmp_path, DATE, 30) == ["2026-10-20"]
+
+
+def test_load_days_merges_days_and_keeps_the_last_record_per_key(tmp_path):
+    for day, verdict in (("2026-11-21", "ad"), ("2026-11-22", "not_ad")):
+        rec = EvidenceRecorder(tmp_path, day)
+        rec.record_ad(topic="ai", item={}, title="Same item", text="x", source_type="feed", verdict=verdict,
+                      reason="", model="m")
+        rec.record_ad(topic="ai", item={}, title=f"Only on {day}", text="x", source_type="feed",
+                      verdict="not_ad", reason="", model="m")
+    ads, _, bad = load_days(tmp_path, ["2026-11-20", "2026-11-21", "2026-11-22"])
+    by_title = {a.title: a for a in ads}
+    assert sorted(by_title) == ["Only on 2026-11-21", "Only on 2026-11-22", "Same item"] and bad == 0
+    assert by_title["Same item"].verdict == "not_ad" and by_title["Same item"].date == "2026-11-22"
+
+
+def test_delete_evidence_removes_only_the_given_days(tmp_path):
+    for d in ("2026-11-21", "2026-11-22", DATE):
+        (tmp_path / "evidence" / d).mkdir(parents=True)
+    assert delete_evidence(tmp_path, ["2026-11-20", "2026-11-22", DATE]) == ["2026-11-22", DATE]
+    assert [d.name for d in (tmp_path / "evidence").iterdir()] == ["2026-11-21"]
 
 
 def test_write_failure_does_not_raise(tmp_path):
