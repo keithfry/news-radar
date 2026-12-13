@@ -261,6 +261,26 @@
       "is_ad": false,
       "ad_type": "not_ad",
       "notes": "Real news item from same digest run, adjacent card to the Play Points ad. Balances the new ad example."
+    },
+    {
+      "id": "thesequence-email-settings-2026-12-01",
+      "title": "Your subscription - TheSequence",
+      "summary": "TheSequence. Upgrade to paid. Want a better reading experience? If you want to keep reading TheSequence but want to receive updates without emails, you can install the Substack app. Install the app. Email settings. Get posts delivered in the Substack app instead. Receive emails for new posts. Unsubscribe from all. Start your Substack. Get the app.",
+      "source": "substack.com",
+      "link": "https://substack.com/",
+      "is_ad": true,
+      "ad_type": "newsletter_cta",
+      "notes": "Substack email-settings page reached from a newsletter footer link. No story, only upgrade-to-paid and install-the-app prompts. Reached AI and Robotics digests on 5 days in Dec 2026."
+    },
+    {
+      "id": "thesequence-knowledge-983-2026-12-01",
+      "title": "The Sequence Knowledge - Issue #983: Learning RSI: The State and Future of Recursive Self Improvement",
+      "summary": "AI systems can now generate training material, revise agent software, and optimize parts of the infrastructure that builds future models. The issue covers evidence from the Darwin Gödel Machine, SEAL, AlphaEvolve and RISE, and where recursive self improvement can and cannot yet be proven.",
+      "source": "TheSequence",
+      "link": "https://thesequence.substack.com/",
+      "is_ad": false,
+      "ad_type": "not_ad",
+      "notes": "Same newsletter, same day as the email-settings page. A real analysis issue. Balances the new ad example."
     }
   ]
 }

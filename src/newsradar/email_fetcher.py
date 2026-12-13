@@ -5,6 +5,8 @@ token file. Subsequent runs: loads and auto-refreshes the token silently.
 """
 
 import base64
+import binascii
+import json
 import re
 from datetime import datetime, timezone, timedelta
 
@@ -18,11 +20,29 @@ from .config import Config, GmailConfig
 
 # URLs that are almost never actual article links
 _SKIP_URL_PATTERNS = re.compile(
-    r"(unsubscribe|optout|opt-out|manage.*preference|tracking|pixel|"
+    r"(unsubscribe|optout|opt-out|manage.*preference|disable_email|tracking|pixel|"
     r"click\.convertkit|email\.mg\.|list-manage|mailchimp|substack\.com/account|"
     r"twitter\.com|facebook\.com|linkedin\.com/company|instagram\.com)",
     re.IGNORECASE,
 )
+
+# Substack wraps every link in an email as substack.com/redirect/2/<payload>.<signature>.
+# The payload is base64 JSON whose "e" field holds the real target.
+_SUBSTACK_REDIRECT = re.compile(r"^https?://substack\.com/redirect/2/([A-Za-z0-9_-]+)")
+
+
+def _redirect_target(url: str) -> str:
+    """Return the real target of a Substack redirect link, or "" for any other link."""
+    m = _SUBSTACK_REDIRECT.match(url)
+    if not m:
+        return ""
+    payload = m.group(1)
+    try:
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (binascii.Error, ValueError):
+        return ""
+    target = data.get("e") if isinstance(data, dict) else None
+    return target if isinstance(target, str) else ""
 
 
 def _get_credentials(gmail_config: GmailConfig) -> Credentials:
@@ -109,8 +129,9 @@ def _extract_links(text: str) -> list[str]:
         if url in seen:
             continue
         seen.add(url)
-        if not _SKIP_URL_PATTERNS.search(url):
-            result.append(url)
+        if _SKIP_URL_PATTERNS.search(url) or _SKIP_URL_PATTERNS.search(_redirect_target(url)):
+            continue
+        result.append(url)
     return result
 
 
