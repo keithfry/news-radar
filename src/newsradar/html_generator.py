@@ -116,9 +116,26 @@ _CSS = """\
   .podcast-player audio { max-width: 360px; width: 100%; height: 36px; border-radius: 18px; }
   .podcast-subscribe { font-size: 11px; font-weight: 700; color: #60a5fa; text-decoration: none; letter-spacing: 0.5px; padding: 6px 16px; border: 1px solid rgba(96,165,250,0.4); border-radius: 14px; white-space: nowrap; transition: background 0.15s; }
   .podcast-subscribe:hover { background: rgba(96,165,250,0.1); }
+  .read-along { max-width: 680px; margin: 16px auto 0; text-align: left; }
+  .read-along > summary { cursor: pointer; text-align: center; font-size: 12px; font-weight: 700; letter-spacing: 0.5px; color: #60a5fa; }
+  .ra-body { position: relative; max-height: 360px; overflow-y: auto; margin-top: 12px; padding: 14px 18px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.15); border-radius: 10px; font-size: 14px; line-height: 1.7; color: #cbd5e1; }
+  .ra-section + .ra-section { margin-top: 16px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.15); }
+  .ra-via { font-size: 10.5px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; color: #60a5fa; margin-bottom: 4px; }
+  .ra-chapter { display: flex; align-items: flex-start; gap: 8px; font-size: 15.5px; font-weight: 700; line-height: 1.4; color: white; margin-bottom: 6px; overflow-wrap: anywhere; }
+  .ra-chapter a { color: inherit; text-decoration: none; }
+  .ra-chapter a:hover { text-decoration: underline; }
+  .ra-seek { flex: none; width: 22px; height: 22px; margin-top: 1px; font-family: inherit; font-size: 9px; line-height: 1; color: #2563eb; background: white; border: 1px solid #2563eb; border-radius: 50%; cursor: pointer; }
+  .ra-seek:hover { background: #2563eb; color: white; }
+  .ra-line { cursor: pointer; border-radius: 3px; }
+  .ra-line:hover { background: rgba(255,255,255,0.1); }
+  .ra-line.active { background: #1e3a8a; color: white; }
+  .card.now-playing { box-shadow: inset 4px 0 0 #2563eb; }
+  .ra-play { float: right; margin-left: 12px; font-family: inherit; font-size: 11px; font-weight: 700; color: #2563eb; background: white; border: 1px solid #2563eb; border-radius: 12px; padding: 2px 10px; cursor: pointer; }
+  .ra-play:hover { background: #2563eb; color: white; }
   .card.kb-selected { box-shadow: 0 0 0 2px #2563eb; }
   .card.kb-selected h3 a { color: #2563eb; text-decoration: underline; }
   .card.kb-selected h3 a:focus { outline: none; }
+  .card.kb-selected.now-playing { box-shadow: 0 0 0 2px #2563eb, inset 4px 0 0 #2563eb; }
   .kb-help { margin-top: 16px; font-size: 11px; color: #94a3b8; }
   .kb-help kbd { font-family: inherit; font-size: 10px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.2); border-radius: 4px; padding: 1px 5px; color: #cbd5e1; }
   @media (hover: none) { .kb-help { display: none; } }
@@ -233,12 +250,215 @@ def _podcast_player_html(mp3_url: str | None, rss_url: str | None) -> str:
         f'\n  <a class="podcast-subscribe" href="{rss_url}">🎙 Subscribe</a>'
         if rss_url else ""
     )
+    # The podcast generator writes <name>.transcript.json and
+    # <name>.chapters.json next to the audio file.
+    base = mp3_url.rsplit(".", 1)[0]
     return (
-        f'\n  <div class="podcast-player">\n'
+        f'\n  <div class="podcast-player"'
+        f' data-transcript="{escape(base + ".transcript.json")}"'
+        f' data-chapters="{escape(base + ".chapters.json")}">\n'
         f'    <audio controls preload="none" src="{mp3_url}">'
         f'Your browser does not support audio.</audio>{subscribe}\n'
-        f'  </div>'
+        f'  </div>{_READ_ALONG_PANEL_HTML}'
     )
+
+
+# Starts hidden. _READ_ALONG_JS fills it and shows it once the transcript
+# loads, so a page whose transcript is missing shows only the plain player.
+_READ_ALONG_PANEL_HTML = (
+    '\n  <details class="read-along" hidden><summary>Read along</summary>'
+    '<div class="ra-body"></div></details>'
+)
+
+# Read-along: loads the transcript (one entry per spoken sentence, with start
+# and end in seconds) and the chapters, then
+#   - fills the panel with each chapter's title and its sentences,
+#   - marks the sentence under the playhead .active and scrolls the panel
+#     (not the page) to it, pausing for a few seconds after the reader
+#     scrolls the panel by hand,
+#   - marks the card of the story being read .now-playing, matching the
+#     chapter's url to the card's title link, or else its title text,
+#   - adds a Listen button to each such card.
+# Clicking a sentence, a chapter title or a Listen button seeks and plays.
+_READ_ALONG_JS = """\
+<script>
+(function(){
+  const player = document.querySelector('.podcast-player[data-transcript]');
+  const panel = document.querySelector('.read-along');
+  if (!player || !panel || !window.fetch) return;
+  const audio = player.querySelector('audio');
+  const body = panel.querySelector('.ra-body');
+  const lines = [];
+  let active = -1, manualAt = 0;
+
+  const getJSON = url => fetch(url).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
+
+  function cardFor(chapter, cards) {
+    if (!chapter.title) return null;
+    return cards.find(c => { const a = c.querySelector('h3 a'); return chapter.url && a && a.getAttribute('href') === chapter.url; })
+      || cards.find(c => { const h = c.querySelector('h3'); return h && h.textContent.trim() === chapter.title.trim(); })
+      || null;
+  }
+
+  function seek(t) {
+    audio.currentTime = t;
+    if (audio.readyState === 0) audio.addEventListener('loadedmetadata', () => { audio.currentTime = t; }, { once: true });
+    manualAt = 0;
+    const playing = audio.play();
+    if (playing) playing.catch(() => {});
+  }
+
+  function build(segments, chapters) {
+    chapters = chapters.filter(c => typeof c.startTime === 'number').sort((a, b) => a.startTime - b.startTime);
+    if (!chapters.length || chapters[0].startTime > 0) chapters.unshift({ startTime: 0, title: '' });
+    const cards = [...document.querySelectorAll('.card')];
+    let ci = 0, section = null, para = null, card = null;
+    segments.forEach(seg => {
+      let next = ci;
+      while (next + 1 < chapters.length && seg.startTime >= chapters[next + 1].startTime) next++;
+      if (!section || next !== ci) {
+        ci = next;
+        const chapter = chapters[ci];
+        card = cardFor(chapter, cards);
+        section = document.createElement('div');
+        section.className = 'ra-section';
+        if (chapter.title) {
+          const start = seg.startTime;
+          // Show the story as its card does: source line, then headline,
+          // linked to the article when the card links it. The ▶ button
+          // plays from the story's first sentence.
+          const via = card && card.querySelector('.via');
+          const cardTitle = card && card.querySelector('h3');
+          const link = cardTitle && cardTitle.querySelector('a[href]');
+          if (via) {
+            const source = document.createElement('div');
+            source.className = 'ra-via';
+            source.textContent = via.textContent.trim();
+            source.style.color = getComputedStyle(via).color;
+            section.appendChild(source);
+          }
+          const heading = document.createElement('h4');
+          heading.className = 'ra-chapter';
+          const play = document.createElement('button');
+          play.type = 'button';
+          play.className = 'ra-seek';
+          play.textContent = '\\u25B6';
+          play.setAttribute('aria-label', 'Play from here');
+          play.addEventListener('click', () => seek(start));
+          heading.appendChild(play);
+          const title = cardTitle ? cardTitle.textContent.trim() : chapter.title;
+          if (link) {
+            const a = document.createElement('a');
+            a.href = link.getAttribute('href');
+            a.target = '_blank';
+            a.rel = 'noopener';
+            a.textContent = title;
+            heading.appendChild(a);
+          } else {
+            heading.appendChild(document.createTextNode(title));
+          }
+          section.appendChild(heading);
+          if (card && !card.querySelector('.ra-play')) {
+            const listen = document.createElement('button');
+            listen.type = 'button';
+            listen.className = 'ra-play';
+            listen.textContent = '\\u25B6 Listen';
+            listen.setAttribute('aria-label', 'Listen to this story');
+            listen.addEventListener('click', () => seek(start));
+            card.prepend(listen);
+          }
+        }
+        para = document.createElement('p');
+        section.appendChild(para);
+        body.appendChild(section);
+      }
+      const el = document.createElement('span');
+      el.className = 'ra-line';
+      el.textContent = seg.text;
+      el.dataset.i = lines.length;
+      para.append(el, ' ');
+      lines.push({ start: seg.startTime, end: seg.endTime, el, card });
+    });
+  }
+
+  // Index of the sentence playing at time t, or -1 between or after them.
+  function find(t) {
+    let lo = 0, hi = lines.length - 1, idx = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (lines[mid].start <= t) { idx = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    return idx >= 0 && t < lines[idx].end ? idx : -1;
+  }
+
+  function follow(el, smooth) {
+    if (!panel.open || Date.now() - manualAt < 4000) return;
+    const top = Math.max(el.offsetTop - body.clientHeight / 3, 0);
+    body.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
+  }
+
+  function sync() {
+    const i = find(audio.currentTime);
+    if (i === active) return;
+    const before = active >= 0 ? lines[active] : null;
+    const now = i >= 0 ? lines[i] : null;
+    active = i;
+    if (before) before.el.classList.remove('active');
+    if (now) { now.el.classList.add('active'); follow(now.el, true); }
+    const beforeCard = before && before.card, nowCard = now && now.card;
+    if (beforeCard !== nowCard) {
+      if (beforeCard) beforeCard.classList.remove('now-playing');
+      if (nowCard) nowCard.classList.add('now-playing');
+    }
+  }
+
+  let ticking = false;
+  function tick() {
+    sync();
+    if (audio.paused || audio.ended) ticking = false;
+    else requestAnimationFrame(tick);
+  }
+  function startTicking() {
+    if (!ticking) { ticking = true; requestAnimationFrame(tick); }
+  }
+
+  function start() {
+    Promise.all([
+      getJSON(player.dataset.transcript),
+      getJSON(player.dataset.chapters).catch(() => ({ chapters: [] })),
+    ]).then(([transcript, chapterDoc]) => {
+      const segments = (transcript.segments || []).filter(s => typeof s.startTime === 'number' && s.text);
+      if (!segments.length) return;
+      build(segments, chapterDoc.chapters || []);
+      panel.hidden = false;
+      // timeupdate fires about 4 times a second of real time, so at 2x speed
+      // the highlight would trail by up to half a second of audio. While
+      // playing, check on every frame too. Background tabs get no frames,
+      // and timeupdate covers them.
+      audio.addEventListener('timeupdate', sync);
+      audio.addEventListener('seeked', sync);
+      audio.addEventListener('play', startTicking);
+      if (!audio.paused) startTicking();
+      if (audio.currentTime > 0) sync();
+    }).catch(() => {});
+  }
+
+  body.addEventListener('click', e => {
+    const line = e.target.closest && e.target.closest('.ra-line');
+    if (line) seek(lines[Number(line.dataset.i)].start);
+  });
+  ['wheel', 'touchstart', 'pointerdown'].forEach(type => {
+    body.addEventListener(type, () => { manualAt = Date.now(); }, { passive: true });
+  });
+  panel.addEventListener('toggle', () => {
+    if (panel.open && active >= 0) { manualAt = 0; follow(lines[active].el, false); }
+  });
+
+  if (document.readyState === 'complete') start();
+  else window.addEventListener('load', start);
+})();
+</script>
+"""
 
 
 _KB_HELP_HTML = (
@@ -541,6 +761,7 @@ def generate_html(
         f"  }}\n"
         f"}})();\n</script>\n"
         f"{_NAV_BUTTONS_HTML}{_KB_NAV_JS}"
+        f"{_READ_ALONG_JS if mp3_url else ''}"
         f"</body>\n</html>\n"
     )
 
