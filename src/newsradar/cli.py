@@ -185,6 +185,7 @@ def _process_one(
         "link": item.get("link", ""),
         "source": item.get("source", ""),
         "summary": summary_text,
+        "_article_text": existing_text,  # for the audio script; enrich() drops it before writing JSON
         "tags": tags,
         "published": item.get("published"),
         "_source_type": source_type,

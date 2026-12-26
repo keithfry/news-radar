@@ -725,34 +725,43 @@ def rank_items(items: list[dict], model: str) -> list[dict]:
         return [dict(item, rank=i + 1) for i, item in enumerate(items)]
 
 
-def generate_audio_script(item: dict, model: str) -> str:
-    """Generate a ~140-word news-report style spoken script for a single podcast segment.
+def _script_target_words(text: str) -> int:
+    """Script length for a source: 60% of its words, from 50 to 140."""
+    return int(max(50, min(140, round(len(text.split()) * 0.6, -1))))
 
-    Structure: source/title attribution → overview (5-10s) → body (45s) → conclusion (10-15s).
+
+def generate_audio_script(item: dict, model: str) -> str:
+    """Write the spoken script for one podcast segment.
+
+    Works from the article text in item["_article_text"], or the summary when
+    there is none. A short source gets a short script: asking for a fixed
+    length made models pad with claims the article never made.
     """
     source = item.get("source", "")
     title = item.get("title", "")
-    summary = item.get("summary", "")
+    text = (item.get("_article_text") or item.get("summary", ""))[:_ARTICLE_CHAR_LIMIT]
+    target = _script_target_words(text)
 
     prompt = (
-        "Write a spoken podcast news segment in three parts. "
-        "Use a factual, third-person news-report tone — no personal opinions, no 'you', no 'we'. "
-        "No bullet points. No markdown. No URLs. No 'click here' or 'read more'. "
-        "Write as one continuous spoken passage.\n\n"
-        f"Source: {source}\n"
-        f"Title: {title}\n"
-        f"Summary: {summary}\n\n"
-        "Structure — write all three parts as a single flowing paragraph:\n"
-        f"1. ATTRIBUTION (1 sentence): Begin with 'From {source}, \"{title}\".' "
-        "then immediately state in one sentence what this story is about and its key result or finding.\n"
-        "2. BODY (about 100 words): Report the details — what was done, how it was accomplished, "
-        "the process, the methodology, the specific findings or announcements. Be precise and factual.\n"
-        "3. CONCLUSION (about 30 words): State what this means for the AI/tech industry "
-        "or what to watch for next. No rhetorical questions.\n\n"
-        "Target total: approximately 140 words.\n\n"
+        "Write a spoken podcast news segment about the article below.\n\n"
+        "Accuracy rules:\n"
+        "- Every fact must come from the article. Do not add causes, methods, effects, numbers "
+        "or opinions that it does not state.\n"
+        "- Keep its names, numbers and concrete examples. Prefer them over general statements.\n"
+        "- If the article reports a claim, opinion, joke or prediction, say whose it is. "
+        "Do not state it as fact.\n"
+        "- If the article says little, write a shorter segment. Never pad or repeat a point.\n\n"
+        "Style: factual, third person, plain spoken sentences, one continuous passage. "
+        "No 'you' or 'we', no bullet points, no markdown, no URLs, no rhetorical questions.\n\n"
+        f"Begin with exactly: From {source}, \"{title}\".\n"
+        "Then say what happened, then give the most important details. "
+        "End on the last important fact, such as a next step or limit the article states. "
+        "Do not add a closing remark about what it means for the industry.\n\n"
+        f"Length: about {target} words, and never more than {target + 30}.\n\n"
+        f"Article:\n{text}\n\n"
         "Spoken segment:"
     )
-    return _chat(prompt, model).strip()
+    return _chat(prompt, model, num_ctx=_SUMMARIZE_NUM_CTX).strip()
 
 
 def generate_episode_tagline(items: list[dict], model: str) -> str:

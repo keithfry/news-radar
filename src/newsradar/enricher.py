@@ -177,6 +177,9 @@ def enrich(
         item["chapter_start_seconds"] = None
 
     all_enriched = ranked + unnarrated + papers
+    # The JSON is published, so the articles' full text must not be in it.
+    for item in all_enriched:
+        item.pop("_article_text", None)
 
     data = _build_enriched_dict(date, intro_script, episode_tagline, outro_script, all_enriched)
     write_enriched_json(data, output_path)
