@@ -40,7 +40,7 @@ from .config import Config, effective_models, load_config
 from .email_fetcher import _get_credentials, fetch_emails
 from .enricher import enrich, write_enriched_json
 from .feed_fetcher import fetch_all_feeds, is_arxiv
-from .html_generator import digest_page_chrome, generate_html
+from .html_generator import digest_page_chrome, generate_html, player_script_href
 from .llm import (
     classify_ad,
     classify_topic,
@@ -544,6 +544,7 @@ def _run_topic(
                 topic_label=topic.display_name,
                 mp3_url=_mp3_url, podcast_rss_url=_rss_url, og_image_url=_og_url,
                 stylesheet_href=stylesheet_href, site_bar=site_bar,
+                player_script_href=player_script_href(config.site, topic.output_dir),
             )
             html_result.append(html)
             log(f"  HTML generated ({len(html):,} chars)")

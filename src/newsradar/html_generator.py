@@ -199,6 +199,13 @@ def digest_page_chrome(
     return href, site_bar_html(site.home_url, site.home_label, crumbs)
 
 
+def player_script_href(site: SiteConfig, topic_output_dir: str) -> str | None:
+    """Relative URL of the [site] player_script from a digest page, or None when unset."""
+    if not site.player_script:
+        return None
+    return "../" * (len(PurePosixPath(topic_output_dir).parts) + 1) + site.player_script
+
+
 def _card(item: dict, extra_class: str = "") -> str:
     cls = f"card {extra_class}".strip()
     tag_keys = " ".join(t for t in item.get("tags", []) if t in TAG_META)
@@ -541,6 +548,7 @@ def generate_html(
     og_image_url: str | None = None,
     stylesheet_href: str | None = None,
     site_bar: str = "",
+    player_script_href: str | None = None,
 ) -> str:
     digest_title = f"{topic_label} Daily Digest"
 
@@ -583,6 +591,10 @@ def generate_html(
         f"<style>\n{_CSS}\n</style>"
     )
     bar_html = f"{site_bar}\n" if site_bar else ""
+    player_script = (
+        f'<script src="{escape(player_script_href)}"></script>\n'
+        if mp3_url and player_script_href else ""
+    )
 
     parts: list[str] = []
     og_meta = ""
@@ -762,6 +774,7 @@ def generate_html(
         f"}})();\n</script>\n"
         f"{_NAV_BUTTONS_HTML}{_KB_NAV_JS}"
         f"{_READ_ALONG_JS if mp3_url else ''}"
+        f"{player_script}"
         f"</body>\n</html>\n"
     )
 
