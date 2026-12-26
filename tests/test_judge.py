@@ -83,7 +83,7 @@ TITLES = ["OpenAI ships GPT-6", "GPT-6 is out from OpenAI", "Nvidia earnings bea
 def test_judge_ads_calls_isolated_opus_medium_with_schema(fake_claude):
     judge_ads([rec("k1")], TUNING)
     call = fake_claude.calls[0]
-    assert call["model"] == "claude-opus-5-5" and call["effort"] == "medium"
+    assert call["model"] == "claude-opus-5-6" and call["effort"] == "medium"
     assert call["json_schema"]["type"] == "object" and call["system_prompt"]
 
 
@@ -333,7 +333,7 @@ def test_second_opinion_ad_returns_is_ad(fake_claude, answer):
     fake_claude.cost = 0.03
     assert second_opinion_ad(rec("k1"), TUNING) == (answer, 0.03)
     call = fake_claude.calls[0]
-    assert call["model"] == "claude-opus-5-5" and call["effort"] == "medium" and call["json_schema"]
+    assert call["model"] == "claude-opus-5-6" and call["effort"] == "medium" and call["json_schema"]
     assert call["system_prompt"] != judge._prompt("judge_ads.md")
 
 
@@ -358,7 +358,7 @@ def test_judge_dedup_returns_cases_with_valid_indices(fake_claude):
                                kind="missed_duplicate", note="same launch")]
     assert cost == 0.5 and skipped == 0
     call = fake_claude.calls[0]
-    assert call["model"] == "claude-opus-5-5" and call["effort"] == "medium" and call["json_schema"]
+    assert call["model"] == "claude-opus-5-6" and call["effort"] == "medium" and call["json_schema"]
 
 
 def test_case_titles_come_from_the_batch_verbatim(fake_claude):

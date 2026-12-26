@@ -22,7 +22,7 @@ def test_tuning_defaults_off_with_repo_data_dir(tmp_path):
     cfg = load_config(_write_config(tmp_path, ""), env_file=tmp_path / "none.env")
     assert cfg.tuning.enabled is False
     assert cfg.tuning.data_dir == Path(newsradar.__file__).resolve().parents[2] / "data"
-    assert cfg.tuning.judge_model == "claude-opus-5-5" and cfg.tuning.judge_effort == "medium"
+    assert cfg.tuning.judge_model == "claude-opus-5-6" and cfg.tuning.judge_effort == "medium"
 
 
 def test_tuning_table_overrides_and_resolves_relative_data_dir(tmp_path):

@@ -83,7 +83,7 @@ class PipelineConfig:
 class TuningConfig:
     enabled: bool = False
     data_dir: Path = REPO_DATA_DIR
-    judge_model: str = "claude-opus-5-5"
+    judge_model: str = "claude-opus-5-6"
     judge_effort: str = "medium"
     max_items_per_run: int = 300
     max_new_examples_per_day: int = 8

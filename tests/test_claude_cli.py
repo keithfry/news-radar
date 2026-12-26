@@ -29,12 +29,12 @@ def fake_run(monkeypatch):
 
 
 def test_command_has_isolation_flags_and_options(fake_run):
-    run_claude("hi", "claude-opus-5-5", system_prompt="sys", json_schema={"type": "object"}, effort="medium")
+    run_claude("hi", "claude-opus-5-6", system_prompt="sys", json_schema={"type": "object"}, effort="medium")
     cmd, cwd = fake_run.calls[0]
     for flag in ISOLATION_FLAGS:
         assert flag in cmd
     assert "--bare" not in cmd
-    assert cmd[cmd.index("--model") + 1] == "claude-opus-5-5"
+    assert cmd[cmd.index("--model") + 1] == "claude-opus-5-6"
     assert cmd[cmd.index("--effort") + 1] == "medium"
     assert cmd[cmd.index("--system-prompt") + 1] == "sys"
     assert json.loads(cmd[cmd.index("--json-schema") + 1]) == {"type": "object"}
