@@ -85,5 +85,5 @@ def test_script_follows_audio_and_seeks_on_click():
 
 def test_inline_css_styles_the_panel_and_playing_card():
     for selector in (".read-along", ".ra-body", ".ra-chapter", ".ra-via", ".ra-seek", ".ra-line.active",
-                     ".card.now-playing", ".card.kb-selected.now-playing", ".ra-play"):
+                     ".card.now-playing", ".card.kb-selected.now-playing", ".ra-play", ".ra-keys .ra-body"):
         assert selector in _CSS, selector

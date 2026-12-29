@@ -105,6 +105,10 @@
   .card.kb-selected h3 a { color: #2563eb; text-decoration: underline; }
   .card.kb-selected h3 a:focus { outline: none; }
   .card.kb-selected.now-playing { box-shadow: 0 0 0 2px #2563eb, inset 4px 0 0 #2563eb; }
+  .ra-keys .ra-body { border-color: #60a5fa; box-shadow: 0 0 0 1px #60a5fa; }
+  .ra-keys .read-along > summary { text-decoration: underline; text-underline-offset: 4px; }
+  .ra-keys .card.kb-selected:not(.now-playing) { border-color: #e8edf3; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
+  .ra-keys .card.kb-selected h3 a { color: inherit; text-decoration: none; }
   .kb-help { margin-top: 16px; font-size: 11px; color: #94a3b8; }
   .kb-help kbd { font-family: inherit; font-size: 10px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.2); border-radius: 4px; padding: 1px 5px; color: #cbd5e1; }
   @media (hover: none) { .kb-help { display: none; } }
@@ -300,8 +304,10 @@
   if (!player || !panel || !window.fetch) return;
   const audio = player.querySelector('audio');
   const body = panel.querySelector('.ra-body');
-  const lines = [];
-  let active = -1, manualAt = 0;
+  const lines = [], sections = [];
+  const help = document.querySelector('.kb-help');
+  const RESTART_AFTER = 3; // Seconds into a section, after which "previous" restarts it.
+  let active = -1, manualAt = 0, hasKeys = false, raHelp = null;
 
   const getJSON = url => fetch(url).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
 
@@ -334,6 +340,7 @@
         card = cardFor(chapter, cards);
         section = document.createElement('div');
         section.className = 'ra-section';
+        sections.push({ start: seg.startTime, el: section, card });
         if (chapter.title) {
           const start = seg.startTime;
           // Show the story as its card does: source line, then headline,
@@ -424,6 +431,100 @@
     }
   }
 
+  function setKeys(on) {
+    if (on === hasKeys) return;
+    hasKeys = on;
+    document.body.classList.toggle('ra-keys', on);
+    if (help) { help.hidden = on; raHelp.hidden = !on; }
+    // Leave nothing focused on the other side for Enter or Space to act on.
+    const focused = document.activeElement;
+    if (focused && focused.closest(on ? '.card' : '.read-along, .podcast-player')) focused.blur();
+  }
+
+  // Index of the section at the playhead. A seek can read back slightly
+  // before the time it was given, so allow for that.
+  function sectionNow() {
+    let i = sections.length - 1;
+    while (i > 0 && sections[i].start > audio.currentTime + 0.05) i--;
+    return i;
+  }
+
+  function moveSection(step) {
+    if (document.activeElement) document.activeElement.blur();
+    // The tag filter hides cards. Skip the sections of hidden ones.
+    const shown = s => !(s.card && s.card.classList.contains('hidden'));
+    const i = sectionNow(), t = audio.currentTime;
+    let target;
+    if (t === 0 && audio.paused) target = sections.find(shown);
+    else if (step > 0) target = sections.slice(i + 1).find(shown);
+    else if (shown(sections[i]) && t - sections[i].start > RESTART_AFTER) target = sections[i];
+    else target = sections.slice(0, i).reverse().find(shown) || sections[i];
+    if (target) seek(target.start);
+  }
+
+  function onKey(e) {
+    if (!hasKeys || e.metaKey || e.ctrlKey || e.altKey) return;
+    const on = selector => e.target.closest && e.target.closest(selector);
+    if (on('input, textarea, select, [contenteditable]')) return;
+    let act = null;
+    if (e.key === 'ArrowDown' || e.key === 'n') act = () => moveSection(1);
+    else if (e.key === 'ArrowUp' || e.key === 'b') act = () => moveSection(-1);
+    else if (e.key === 'Escape') act = () => setKeys(false);
+    // A focused button, label or player handles Space and Enter itself.
+    else if (e.key === ' ' && !on('button, summary, audio')) act = () => {
+      if (audio.paused) audio.play().catch(() => {}); else audio.pause();
+    };
+    else if (e.key === 'Enter' && !on('a, button, summary, audio')) act = () => {
+      const link = sections[sectionNow()].el.querySelector('.ra-chapter a');
+      if (link) link.click();
+    };
+    if (!act) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) act();
+  }
+
+  function onClick(e) {
+    const on = selector => e.target.closest && e.target.closest(selector);
+    const step = on('.nav-btn');
+    if (step) {
+      if (hasKeys) { e.stopPropagation(); moveSection(Number(step.dataset.step)); }
+      return;
+    }
+    if (on('audio')) return; // Playing and pausing decide, see watchKeys.
+    setKeys(!!on('.read-along, .ra-play'));
+    // After a mouse click, Space should play or pause, not click again.
+    const control = e.detail > 0 && on('.ra-seek, .ra-play, .read-along > summary');
+    if (control) control.blur();
+  }
+
+  // Chrome keeps clicks and key presses inside its player controls, so while
+  // the player has focus the page gets no keys. Take focus off it after a
+  // mouse action. Someone who tabbed there keeps their place.
+  function freePlayer() {
+    if (document.activeElement === audio && audio.matches(':hover')) audio.blur();
+  }
+
+  function watchKeys() {
+    if (help) {
+      raHelp = document.createElement('div');
+      raHelp.className = 'kb-help';
+      raHelp.hidden = true;
+      raHelp.innerHTML = '<kbd>↓</kbd> or <kbd>n</kbd> next story &middot; '
+        + '<kbd>↑</kbd> or <kbd>b</kbd> previous &middot; <kbd>Space</kbd> play or pause &middot; '
+        + '<kbd>Enter</kbd> open &middot; <kbd>Esc</kbd> back to the list';
+      help.after(raHelp);
+    }
+    document.addEventListener('keydown', onKey, true);
+    document.addEventListener('click', onClick, true);
+    audio.addEventListener('play', () => setKeys(true));
+    // The browser also pauses when the audio runs out.
+    audio.addEventListener('pause', () => { if (!audio.ended) setKeys(true); });
+    ['play', 'pause', 'seeked', 'volumechange', 'ratechange'].forEach(type => audio.addEventListener(type, freePlayer));
+    panel.addEventListener('toggle', () => setKeys(panel.open));
+    if (!audio.paused) setKeys(true);
+  }
+
   let ticking = false;
   function tick() {
     sync();
@@ -443,6 +544,7 @@
       if (!segments.length) return;
       build(segments, chapterDoc.chapters || []);
       panel.hidden = false;
+      watchKeys();
       // timeupdate fires about 4 times a second of real time, so at 2x speed
       // the highlight would trail by up to half a second of audio. While
       // playing, check on every frame too. Background tabs get no frames,
