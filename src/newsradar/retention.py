@@ -6,9 +6,9 @@ filename date is the authoritative "episode date"):
 
   - purge_audio: drops audio-only artifacts (mp3, chapters, transcript,
     cover images) once an episode crosses its max_age_days. If the
-    episode's HTML page survives, strips the inline podcast player and
-    og:image/twitter:image meta tags so it doesn't point at now-deleted
-    files.
+    episode's HTML page survives, strips the inline podcast player,
+    its read-along panel and og:image/twitter:image meta tags so it
+    doesn't point at now-deleted files.
   - purge_episodes: drops everything left for an episode once it crosses
     its own (larger) max_age_days, and removes the YYYY-MM directory if
     that leaves it empty.
@@ -34,7 +34,14 @@ DEFAULT_EPISODE_MAX_AGE_DAYS = 150
 
 _AUDIO_EXTS = (".mp3", ".chapters.json", ".transcript.json", ".jpg", ".og.jpg")
 
-_PLAYER_RE = re.compile(r'\n?\s*<div class="podcast-player">.*?</div>\n?', re.DOTALL)
+# The player div (with or without attributes after its class) and the read-along
+# panel after it. The page's player and read-along scripts stay: they do nothing
+# when there is no player.
+_PLAYER_RE = re.compile(
+    r'\n?\s*<div class="podcast-player"[^>]*>.*?</div>'
+    r'(?:\s*<details class="read-along"[^>]*>.*?</details>)?\n?',
+    re.DOTALL,
+)
 # og:image plus its og:image:width/height companions, and twitter:image.
 # og:title/og:description stay — they're still valid without an image.
 _IMAGE_META_RE = re.compile(
@@ -71,7 +78,7 @@ def _episode_stems(output_dir: Path, file_prefix: str) -> list[tuple[Path, date,
 
 
 def _strip_audio_references(html_path: Path, log=print) -> bool:
-    """Remove the inline podcast player and og:image/twitter:image meta tags.
+    """Remove the podcast player, its read-along panel and og:image/twitter:image meta tags.
 
     Returns True if the file was modified (False if there was nothing to strip,
     e.g. a second run against an already-stripped file).

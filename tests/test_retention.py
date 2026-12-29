@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from newsradar.html_generator import _podcast_player_html
 from newsradar.retention import purge_audio, purge_episodes
 
 _AUDIO_EXTS = (".mp3", ".chapters.json", ".transcript.json", ".jpg", ".og.jpg")
@@ -87,6 +88,23 @@ class TestPurgeAudio(unittest.TestCase):
         self.assertNotIn("og:image", html)
         self.assertNotIn("twitter:image", html)
         self.assertIn("<html>", html)  # rest of the page survives
+
+    def test_strips_the_player_the_generator_writes_today(self):
+        # Built by the real generator, so a change to its markup fails here.
+        month_dir = self.output_dir / "2026-01"
+        _write_episode(month_dir, "2026-01-01")
+        page = month_dir / "ai-radar-2026-01-01.html"
+        player = _podcast_player_html(
+            "https://example.com/ai-radar-2026-01-01.mp3", "https://example.com/podcast.rss"
+        )
+        page.write_text(f'<html>\n<body>\n<div class="page-header">{player}\n</div>\n<p>Story</p>\n</body>\n</html>\n')
+
+        purge_audio(self.output_dir, "ai-radar", 90, self.now)
+
+        self.assertEqual(
+            page.read_text(),
+            '<html>\n<body>\n<div class="page-header">\n</div>\n<p>Story</p>\n</body>\n</html>\n',
+        )
 
     def test_idempotent_on_second_run(self):
         _write_episode(self.output_dir / "2026-01", "2026-01-01")
