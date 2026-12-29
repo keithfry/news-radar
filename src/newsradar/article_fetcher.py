@@ -1,11 +1,14 @@
 """Fetch and extract readable text from an article URL."""
 
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse
 
 import requests
 from bs4 import BeautifulSoup
+
+from .feed_fetcher import _retry_after_seconds
 
 _HEADERS = {
     "User-Agent": (
@@ -15,6 +18,15 @@ _HEADERS = {
     ),
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 }
+
+# Sites whose terms bar AI use, so their pages are never read (subdomains
+# included). The Guardian's robots.txt rules out LLM use without a license.
+_SKIPPED_SITES = ("theguardian.com",)
+
+# Seconds to wait before retrying a server error, unless Retry-After asks for more.
+_RETRY_WAIT = 5
+# Longest wait a server's Retry-After header can ask for.
+_MAX_RETRY_WAIT = 60
 
 # Tags to try in order for main content extraction
 _CONTENT_TAGS = ["article", "main", '[role="main"]', ".post-content",
@@ -41,12 +53,37 @@ def fetch_article_text_and_title(url: str, timeout: int = 10) -> tuple[str | Non
     return _fetch_article(url, timeout=timeout)
 
 
-def _fetch_article(url: str, timeout: int = 10) -> tuple[str | None, str]:
+def _is_skipped_site(url: str) -> bool:
+    host = source_name_from_url(url)
+    return any(host == site or host.endswith("." + site) for site in _SKIPPED_SITES)
+
+
+def _get(url: str, timeout: int) -> requests.Response:
+    """Download a page, trying once more after a server error (5xx)."""
+    resp = requests.get(url, headers=_HEADERS, timeout=timeout, allow_redirects=True)
     try:
+        resp.raise_for_status()
+    except requests.HTTPError as e:
+        if resp.status_code < 500:
+            raise
+        time.sleep(max(_RETRY_WAIT, min(_retry_after_seconds(e), _MAX_RETRY_WAIT)))
         resp = requests.get(url, headers=_HEADERS, timeout=timeout, allow_redirects=True)
         resp.raise_for_status()
+    return resp
+
+
+def _fetch_article(url: str, timeout: int = 10) -> tuple[str | None, str]:
+    if _is_skipped_site(url):
+        return None, ""
+
+    try:
+        resp = _get(url, timeout)
     except Exception as e:
         print(f"[article_fetcher] fetch failed {url}: {e}", file=sys.stderr)
+        return None, ""
+
+    # Newsletter tracking links only show their target after the redirect.
+    if _is_skipped_site(resp.url):
         return None, ""
 
     content_type = resp.headers.get("content-type", "")
