@@ -207,3 +207,81 @@ def test_arxiv_limit_applies_to_a_recovered_feed(run):
                       b"</pubDate></item><item><title>Old")
     titles, _, _ = run({"arXiv": [RESET, FakeResponse(200, two)]})
     assert titles == ["Fresh"]
+
+
+# --- Date-only timestamps ---------------------------------------------------
+
+def dated_feed(stamp: str) -> FakeResponse:
+    return FakeResponse(200, f"""<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>
+<item><title>Post</title><link>https://x/1</link><pubDate>{stamp}</pubDate></item></channel></rss>""".encode())
+
+
+def morning_runs_with_post(serve, stamp: str, source: str = "S", **kwargs) -> list[int]:
+    """Days in December 2026 whose 08:00 ET run (24-hour window) includes the post."""
+    serve(dated_feed(stamp))
+    days = []
+    for day in range(18, 27):
+        as_of = datetime(2026, 12, day, 13, tzinfo=timezone.utc)
+        result = feed_fetcher.fetch_feed(source, "https://x/feed", as_of - timedelta(hours=24), as_of=as_of, **kwargs)
+        if result["items"]:
+            days.append(day)
+    return days
+
+
+@pytest.mark.parametrize("stamp", [
+    "Mon, 21 Dec 2026 00:00:00 +0000",
+    "Mon, 21 Dec 2026 00:00:00 GMT",
+    "Mon, 21 Dec 2026 00:00:00 -0800",
+    "2026-12-21T00:00:00.000Z",
+    "2026-12-21T00:00:00-05:00",
+    "2026-12-21",
+])
+def test_date_only_post_is_in_the_next_mornings_run_only(serve, stamp):
+    assert morning_runs_with_post(serve, stamp) == [22]
+
+
+@pytest.mark.parametrize("stamp,day", [
+    ("Mon, 21 Dec 2026 10:00:00 +0000", 21),
+    ("2026-12-21T10:00:00+00:00", 21),
+    ("Mon, 21 Dec 2026 20:00:00 GMT", 22),
+    ("Mon, 21 Dec 2026 00:00:42 GMT", 21),
+])
+def test_post_with_a_real_time_keeps_it(serve, stamp, day):
+    assert morning_runs_with_post(serve, stamp) == [day]
+
+
+def test_date_only_post_keeps_its_published_date(serve):
+    serve(dated_feed("Mon, 21 Dec 2026 00:00:00 GMT"))
+    as_of = datetime(2026, 12, 22, 13, tzinfo=timezone.utc)
+    result = feed_fetcher.fetch_feed("S", "https://x/feed", as_of - timedelta(hours=24), as_of=as_of)
+    assert result["items"][0]["published"] == "2026-12-21T00:00:00+00:00"
+
+
+def test_arxiv_midnight_stamp_is_a_real_time(serve):
+    # arXiv announces at midnight ET, and its feed holds only that day's papers.
+    assert morning_runs_with_post(serve, "Mon, 21 Dec 2026 00:00:00 -0500", source="arXiv - cs.AI") == [21]
+
+
+def test_feed_marked_day_ignores_its_clock_times(serve):
+    stamp = "Mon, 21 Dec 2026 12:00:42 GMT"
+    assert morning_runs_with_post(serve, stamp) == [21]
+    assert morning_runs_with_post(serve, stamp, date_only=True) == [22]
+
+
+def test_load_feeds_reads_the_optional_dates_column(tmp_path):
+    path = tmp_path / "feeds.csv"
+    path.write_text("Company / Source,Verified,Feed URL,Summary,Dates\nA,Y,https://a,,day\nB,Y,https://b,,\nC,Y,https://c,\n")
+    assert [f["date_only"] for f in feed_fetcher.load_feeds(path)] == [True, False, False]
+    path.write_text("Company / Source,Verified,Feed URL,Summary\nA,Y,https://a,\n")
+    assert feed_fetcher.load_feeds(path)[0]["date_only"] is False
+
+
+def test_load_feeds_rejects_an_unknown_dates_value(tmp_path):
+    path = tmp_path / "feeds.csv"
+    path.write_text("Company / Source,Verified,Feed URL,Summary,Dates\nA,Y,https://a,,daily\n")
+    with pytest.raises(ValueError, match="daily"):
+        feed_fetcher.load_feeds(path)
+
+
+def test_post_stamped_exactly_at_run_time_is_in_one_run(serve):
+    assert morning_runs_with_post(serve, "Mon, 21 Dec 2026 13:00:00 GMT") == [21]

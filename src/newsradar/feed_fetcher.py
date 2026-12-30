@@ -19,10 +19,17 @@ _FEED_TIMEOUT = 30
 _RETRY_WAITS = (15, 60)
 # Longest wait a server's Retry-After header can ask for.
 _MAX_RETRY_WAIT = 120
+# A time of exactly midnight in a raw timestamp. The lookbehind keeps it from
+# matching inside 10:00:00 or the +00:00 offset.
+_MIDNIGHT = re.compile(r"(?<![\d:+-])00:00(:00(\.0+)?)?(?![\d:.])")
 
 
 def load_feeds(csv_path: Path) -> list[dict]:
-    """Load verified feeds from a topic's feeds CSV."""
+    """Load verified feeds from a topic's feeds CSV.
+
+    The optional Dates column takes "day" for a feed whose clock times are
+    nominal, such as one that stamps every post 12:00 but puts it up later.
+    """
     feeds = []
     with open(csv_path, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
@@ -33,7 +40,10 @@ def load_feeds(csv_path: Path) -> list[dict]:
             source = row.get("Company / Source", "").strip()
             if not url or not source:
                 continue
-            feeds.append({"source": source, "feed_url": url})
+            dates = (row.get("Dates") or "").strip().lower()
+            if dates not in ("", "day"):
+                raise ValueError(f"{csv_path}: Dates for {source!r} must be \"day\" or empty, got {dates!r}")
+            feeds.append({"source": source, "feed_url": url, "date_only": dates == "day"})
     return feeds
 
 
@@ -46,6 +56,27 @@ def parse_entry_date(entry) -> datetime | None:
             except Exception:
                 pass
     return None
+
+
+def _is_date_only(entry) -> bool:
+    """True when the entry's timestamp gives a day but no real time."""
+    raw = (entry.get("published") if entry.get("published_parsed") else entry.get("updated")) or ""
+    return ":" not in raw or _MIDNIGHT.search(raw) is not None
+
+
+def _window_time(entry, pub: datetime, source: str, date_only: bool) -> datetime:
+    """The time that decides which run a post belongs to.
+
+    A post with only a date counts as published when that day ends. A morning
+    run would otherwise find it too old the day after it appeared. Back-to-back
+    windows still pick it up exactly once.
+    """
+    if date_only:
+        return pub.replace(hour=0, minute=0, second=0) + timedelta(days=1)
+    # arXiv really does announce at midnight, and drops the papers a day later.
+    if _is_date_only(entry) and not is_arxiv(source):
+        return pub + timedelta(days=1)
+    return pub
 
 
 def _feed_error(source: str, feed_url: str, error: str) -> dict:
@@ -78,8 +109,14 @@ def _retry_after_seconds(error: requests.RequestException) -> float:
         return 0
 
 
-def fetch_feed(source: str, feed_url: str, cutoff: datetime, as_of: datetime | None = None) -> dict:
-    """Fetch one feed once.
+def fetch_feed(
+    source: str,
+    feed_url: str,
+    cutoff: datetime,
+    as_of: datetime | None = None,
+    date_only: bool = False,
+) -> dict:
+    """Fetch one feed once. date_only ignores the clock times in its timestamps.
 
     Returns {source, feed_url, items}, or {source, feed_url, error}. A temporary
     failure also has retry_after, the seconds the server asked us to wait (0 if
@@ -105,10 +142,10 @@ def fetch_feed(source: str, feed_url: str, cutoff: datetime, as_of: datetime | N
     items = []
     for entry in parsed.entries:
         pub = parse_entry_date(entry)
-        if pub and pub < cutoff:
-            continue
-        if pub and as_of and pub > as_of:
-            continue
+        if pub:
+            window_time = _window_time(entry, pub, source, date_only)
+            if window_time <= cutoff or (as_of and window_time > as_of):
+                continue
 
         summary = getattr(entry, "summary", "") or ""
         summary = re.sub(r"<[^>]+>", "", summary).strip()
@@ -162,7 +199,7 @@ def fetch_all_feeds(
     errors: list[dict] = []
 
     def fetch(feed: dict) -> dict:
-        return fetch_feed(feed["source"], feed["feed_url"], cutoff, as_of=as_of)
+        return fetch_feed(feed["source"], feed["feed_url"], cutoff, as_of=as_of, date_only=feed["date_only"])
 
     results = [fetch(feed) for feed in feeds]
     for wait in _RETRY_WAITS:
