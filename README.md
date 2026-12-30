@@ -36,6 +36,16 @@ covers Gmail OAuth credentials, installing Ollama and the packaged
 ad-detector model, Kokoro TTS for podcast audio, and what's gitignored (and
 why).
 
+## Feed dates
+
+Some feeds give a post's date but no real time, usually as a midnight
+timestamp. A post like that counts as published when its day ends, so a
+morning run with a 24-hour window picks it up the next day, once. arXiv is
+exempt because it announces papers at midnight.
+
+If a feed stamps a clock time that isn't when posts appear, such as 12:00 for
+every post, add a `Dates` column to the feeds CSV and set that feed to `day`.
+
 ## Publishing your own output
 
 `newsradar.output_writer.write_outputs` hands the list of freshly-written
