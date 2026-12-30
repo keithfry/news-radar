@@ -356,6 +356,29 @@ def test_touch_buttons_follow_the_keys(page):
     assert _selected(page) == "Story A"
 
 
+def test_touch_buttons_stay_on_read_along_while_audio_plays(page):
+    page.add_style_tag(content=".nav-buttons { display: block !important; }")
+    _play(page)
+    page.click(".card p")
+    assert not _keys_on_read_along(page)
+    selected = _selected(page)
+    page.click(".nav-next")
+    _settle(page)
+    assert _keys_on_read_along(page) and _time(page) == 10.075
+    assert _selected(page) == selected
+
+
+def test_touch_buttons_move_cards_after_a_tap_while_paused(page):
+    page.add_style_tag(content=".nav-buttons { display: block !important; }")
+    _play(page)
+    page.evaluate("document.querySelector('audio').pause()")
+    _settle(page)
+    page.click(".card p")
+    before = _time(page)
+    page.click(".nav-next")
+    assert not _keys_on_read_along(page) and _time(page) == before
+
+
 def test_help_line_matches_what_the_keys_do(page):
     assert "next item" in page.inner_text(".kb-help:not([hidden])")
     _play(page)

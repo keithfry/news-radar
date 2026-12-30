@@ -296,7 +296,8 @@ _READ_ALONG_PANEL_HTML = (
 # panel's sections instead while the panel has them, shown by .ra-keys on the
 # body. It takes them when the audio plays or pauses, when it opens, and on a
 # click in the panel. It gives them back when it closes, on Escape, and on a
-# click anywhere else outside the player. Its listeners run in the capture phase
+# click anywhere else outside the player. While the audio plays, a touch button
+# takes them back and moves between sections. Its listeners run in the capture phase
 # and stop the event, so _KB_NAV_JS never sees a key the panel used.
 _READ_ALONG_JS = """\
 <script>
@@ -490,7 +491,13 @@ _READ_ALONG_JS = """\
     const on = selector => e.target.closest && e.target.closest(selector);
     const step = on('.nav-btn');
     if (step) {
-      if (hasKeys) { e.stopPropagation(); moveSection(Number(step.dataset.step)); }
+      // While the audio plays, the buttons stay on read-along even after a
+      // tap elsewhere gave the keys back.
+      if (hasKeys || !audio.paused) {
+        e.stopPropagation();
+        setKeys(true);
+        moveSection(Number(step.dataset.step));
+      }
       return;
     }
     if (on('audio')) return; // Playing and pausing decide, see watchKeys.
