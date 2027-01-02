@@ -258,6 +258,60 @@ def classify_ad(title: str, summary: str, model: str) -> tuple[bool, str]:
         return False, "parse error"
 
 
+_SECOND_AD_QUESTION = (
+    "Is this item an advertisement or promotion as a whole, rather than news, analysis, opinion or research?"
+)
+_SECOND_AD_CRITERIA = {
+    "true": "The whole item exists to sell or promote something to the reader: a referral offer, lead-capture "
+            "download, subscription or membership pitch, ad-slot sales page, or a vendor's own event, webinar "
+            "or product pitch.",
+    "false": "The item carries news, analysis, opinion, commentary or research, even if it also has sponsor "
+             "blocks, subscribe banners, discount offers or a paywall. Also a company blog post announcing a "
+             "product without a purchase pitch. Choose this when unsure.",
+}
+_SECOND_AD_NUM_CTX = 12288
+_SECOND_AD_TIMEOUT = 120
+
+
+def _ollama_url(path: str) -> str:
+    host = os.environ.get("OLLAMA_HOST") or "127.0.0.1:11434"
+    if "://" not in host:
+        host = f"http://{host}"
+    return host.rstrip("/") + path
+
+
+def second_check_ad(title: str, summary: str, model: str) -> float | None:
+    """The probability, 0 to 1, that the item is an ad, from an Ollama decision
+    model. Returns None when the call fails or the reply has no usable score,
+    so the caller can keep the ad detector's verdict. Never raises."""
+    global _llm_call_count, _llm_total_duration
+
+    _, name = _parse_model(model)
+    t0 = time.perf_counter()
+    try:
+        reply = httpx.post(_ollama_url("/v1/systemone"), timeout=_SECOND_AD_TIMEOUT, json={
+            "model": name,
+            "state": f"Title: {title}\nSummary: {summary}",
+            "questions": {"is_ad": {"type": "noul", "instructions": _SECOND_AD_QUESTION,
+                                    "criteria": _SECOND_AD_CRITERIA}},
+            "options": {"num_ctx": _SECOND_AD_NUM_CTX},
+        })
+        reply.raise_for_status()
+        score = float(reply.json()["answers"]["is_ad"]["noul"])
+        if not 0 <= score <= 1:
+            raise ValueError(f"score {score} is not between 0 and 1")
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError) as exc:
+        print(f"[warn] second_check_ad() gave no score: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return None
+    elapsed = time.perf_counter() - t0
+    with _llm_call_lock:
+        _llm_call_count += 1
+        _llm_total_duration += elapsed
+        cnt = _llm_call_count
+    print(f"  [llm:{cnt}] {model} {elapsed:.3f}s", flush=True)
+    return score
+
+
 def _ad_instructions(title: str, summary: str) -> str:
     return (
         "You are a content classifier. Identify promotional, advertising, or non-editorial "

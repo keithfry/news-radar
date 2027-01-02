@@ -43,6 +43,7 @@ from .feed_fetcher import fetch_all_feeds, is_arxiv
 from .html_generator import digest_page_chrome, generate_html, player_script_href
 from .llm import (
     classify_ad,
+    second_check_ad,
     classify_topic,
     deduplicate,
     llm_stats,
@@ -88,6 +89,7 @@ def log(msg: str) -> None:
 # Ad verdicts depend only on the item, not the topic. Emails and linked
 # articles go through every topic, so remember each verdict for the run.
 _ad_verdicts: dict[tuple[str, str, str], tuple[bool, str]] = {}
+_ad_scores: dict[tuple[str, str, str], float | None] = {}  # the second check's, same keys
 _ad_verdicts_lock = threading.Lock()
 
 # Set by main() for a normal scan when [tuning] is enabled. None means no evidence is kept.
@@ -124,6 +126,17 @@ def _classify_ad_once(title: str, text: str, model: str) -> tuple[bool, str]:
     return verdict
 
 
+def _second_check_once(title: str, text: str, model: str) -> float | None:
+    key = (model, title, text)
+    with _ad_verdicts_lock:
+        if key in _ad_scores:
+            return _ad_scores[key]
+    score = second_check_ad(title, text, model)
+    with _ad_verdicts_lock:
+        _ad_scores[key] = score
+    return score
+
+
 def _process_one(
     idx: int, total: int, item: dict, source_type: str, topic: Topic, config: Config, removed: list[dict],
 ) -> dict | None:
@@ -145,13 +158,24 @@ def _process_one(
 
     if models.ad_gate_enabled and not arxiv:
         is_ad, ad_reason = _classify_ad_once(title, existing_text[:1000], models.ad_detector_model)
+        score = None
+        if is_ad and models.ad_second_model:
+            score = _second_check_once(title, existing_text[:1000], models.ad_second_model)
+        # The evidence keeps the detector's own verdict, so the tuner still
+        # learns from a mistake the second check caught.
         if _evidence is not None:
             _evidence.record_ad(
                 topic=topic.name, item=item, title=title, text=existing_text,
                 source_type=_evidence_source_type(item, source_type),
                 verdict="ad" if is_ad else "not_ad", reason=ad_reason,
-                model=models.ad_detector_model,
+                model=models.ad_detector_model, second_score=score,
             )
+        if score is not None and score < models.ad_second_threshold:
+            if models.ad_second_mode == "apply":
+                log(f"    [{idx}] second check keeps it (ad probability {score:.2f}; ad gate said: {ad_reason})")
+                is_ad = False
+            else:
+                log(f"    [{idx}] second check would keep it (ad probability {score:.2f}, log only)")
         if is_ad:
             log(f"    [{idx}] → skip (ad gate: {ad_reason})")
             removed.append(removal_record(item, "ad detector"))

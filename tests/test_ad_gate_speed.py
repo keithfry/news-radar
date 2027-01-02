@@ -97,3 +97,42 @@ def test_ad_verdict_is_reused_across_topics(monkeypatch):
     cli._process_one(1, 1, item, "email", _TOPIC, _config, [])
     cli._process_one(1, 1, item, "email", _TOPIC, _config, [])
     assert calls == ["Newsletter issue"]
+
+
+class _Reply:
+    def __init__(self, body, status=200):
+        self.body, self.status = body, status
+
+    def raise_for_status(self):
+        if self.status != 200:
+            raise llm.httpx.HTTPError(f"status {self.status}")
+
+    def json(self):
+        return self.body
+
+
+def test_second_check_posts_the_item_and_returns_the_score(monkeypatch):
+    sent = {}
+    monkeypatch.setenv("OLLAMA_HOST", "box:1234")
+    monkeypatch.setattr(llm.httpx, "post", lambda url, **kw: sent.update(url=url, **kw)
+                        or _Reply({"answers": {"is_ad": {"noul": 0.25}}}))
+    assert llm.second_check_ad("A title", "Some text", "ollama/decider:8b") == 0.25
+    assert sent["url"] == "http://box:1234/v1/systemone" and sent["json"]["model"] == "decider:8b"
+    assert sent["json"]["state"] == "Title: A title\nSummary: Some text"
+
+
+@pytest.mark.parametrize("reply", [
+    _Reply({}, 404), _Reply({"answers": {}}), _Reply({"answers": {"is_ad": {"noul": None}}}),
+    _Reply({"answers": {"is_ad": {"noul": 7}}}), _Reply([]),
+])
+def test_second_check_gives_none_on_any_bad_reply(monkeypatch, reply):
+    monkeypatch.setattr(llm.httpx, "post", lambda *a, **kw: reply)
+    assert llm.second_check_ad("T", "x", "m") is None
+
+
+def test_second_check_gives_none_when_ollama_is_down(monkeypatch):
+    def down(*a, **kw):
+        raise llm.httpx.ConnectError("refused")
+
+    monkeypatch.setattr(llm.httpx, "post", down)
+    assert llm.second_check_ad("T", "x", "m") is None

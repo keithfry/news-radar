@@ -50,6 +50,7 @@ class _Report:
     no_evidence: bool = False
     bad_lines: int = 0
     judged_ads: int = 0
+    already_judged: int = 0  # records and dedup batches an earlier run judged
     over_cap: int = 0
     dedup_batches: int = 0
     dedup_skipped: int = 0
@@ -64,6 +65,8 @@ class _Report:
     dedup_lines: list[str] = field(default_factory=list)
     ad_gate: GateResult | None = None
     sample_line: str = ""  # how many of today's passed records the ads gate left out
+    past_line: str = ""  # how many earlier judged records the ads gate scored
+    second_lines: list[str] = field(default_factory=list)  # how the second check did against the judge
     dedup_gate: GateResult | None = None
     case_titles: dict[str, str] = field(default_factory=dict)
     apply_lines: list[str] = field(default_factory=list)
@@ -83,7 +86,7 @@ class _Report:
 
     def summary(self, path: Path) -> str:
         if self.no_evidence:
-            return f"tune {self.date}: no evidence, nothing to tune; report {path}"
+            return f"tune {self.date}: no new evidence, nothing to tune; report {path}"
         if self.error:
             return f"tune {self.date}: applied nothing ({self.error}); report {path}"
         return (f"tune {self.date}: ads {self.ads_status}, dedup {self.dedup_status}, "
@@ -109,7 +112,9 @@ class _Report:
         if self.no_evidence:
             extra = f" ({self.bad_lines} bad evidence lines skipped)" if self.bad_lines else ""
             seed = f" The seed in {self.seed_dir} was not used." if self.seed_dir else ""
-            return f"Tuning report {self.date}: no evidence {self.span()}, nothing to tune{extra}.{seed}\n"
+            if self.already_judged:
+                extra += f" ({self.already_judged} decisions were judged in an earlier run)"
+            return f"Tuning report {self.date}: no new evidence {self.span()}, nothing to tune{extra}.{seed}\n"
 
         out = [f"# Tuning report {self.date}", ""]
         if self.error:
@@ -123,6 +128,7 @@ class _Report:
                 f"- Ad-gate decisions judged: {self.judged_ads}.",
                 f"- Decisions over the cap of items per run: {self.over_cap}.",
                 f"- Dedup batches judged: {self.dedup_batches}.",
+                f"- Decisions skipped because an earlier run judged them: {self.already_judged}.",
                 f"- Bad evidence lines skipped: {self.bad_lines}.", ""]
 
         out += ["## Ad gate mistakes", ""]
@@ -140,6 +146,9 @@ class _Report:
                        f"Judge: {label} ({m.verdict.ad_type}), {m.verdict.reason}. Second opinion: {second}.")
         out += [f"- Records skipped: {self.ad_skipped} (no usable verdict: {self.ad_skipped - self.ad_shifted}; "
                 f"label didn't match the gate's record: {self.ad_shifted}). They were not judged.", ""]
+
+        if self.second_lines:
+            out += ["## Second check", ""] + self.second_lines + [""]
 
         hidden = [m for m in self.mistakes if not m.verdict.visible_in_excerpt]
         if hidden:
@@ -171,6 +180,8 @@ class _Report:
         out += self._gate_lines("Ads", self.ad_gate, self.ads_status)
         if self.ad_gate is not None and self.sample_line:
             out.append(self.sample_line)
+        if self.ad_gate is not None and self.past_line:
+            out.append(self.past_line)
         if self.ad_gate is not None and self.live_untuned:
             out.append("The live model was not built by the tuner (no snapshot exists yet). The candidate "
                        "may also differ from it in num_ctx, the example order and the learned-rule markers, "

@@ -5,6 +5,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 import newsradar
 from newsradar.config import load_config
 
@@ -44,3 +46,16 @@ def test_tuning_gate_and_learned_defaults_and_overrides(tmp_path):
     assert default.tuning.max_gate_today_cases == default.tuning.max_items_per_run
     cfg = load_config(_write_config(tmp_path, "[tuning]\nmax_gate_today_cases = 7\n"), env_file=tmp_path / "none.env")
     assert cfg.tuning.max_gate_today_cases == 7
+
+
+def test_second_check_is_off_by_default_and_rejects_an_unknown_mode(tmp_path):
+    none = tmp_path / "none.env"
+    default = load_config(_write_config(tmp_path, ""), env_file=none)
+    assert default.models.ad_second_model == "" and default.models.ad_second_mode == "log"
+    assert default.tuning.evidence_days == 30 and default.tuning.max_gate_past_cases == 600
+    cfg = load_config(_write_config(tmp_path, '[models]\nad_second_model = "ollama/d"\nad_second_mode = "apply"\n'
+                                              "ad_second_threshold = 0.7\n"), env_file=none)
+    assert (cfg.models.ad_second_model, cfg.models.ad_second_mode, cfg.models.ad_second_threshold) == (
+        "ollama/d", "apply", 0.7)
+    with pytest.raises(ValueError, match="ad_second_mode"):
+        load_config(_write_config(tmp_path, '[models]\nad_second_mode = "maybe"\n'), env_file=none)

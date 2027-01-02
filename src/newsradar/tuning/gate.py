@@ -28,7 +28,7 @@ class Case:
     expected: bool
     today_mistake: bool
     countable: bool  # false when the judge said the excerpt doesn't show the answer
-    today: bool = False  # one of today's judged items, not a base, learned or seed example
+    today: bool = False  # a judged scan item (today's or an earlier one), not a base, learned or seed example
 
 
 @dataclass
@@ -85,7 +85,7 @@ def decide(cases: list[Case], current_ok: list[bool], candidate_ok: list[bool],
     """Accept only when nothing breaks, a countable mistake from today is fixed,
     and the candidate has fewer errors.
 
-    With allow_keep_side_ratio set, a today case labeled an ad that the
+    With allow_keep_side_ratio set, a judged scan item labeled an ad that the
     candidate now keeps doesn't block, as long as every broken case is one of
     those and there are at least that many fixes per kept ad. Fixes of seed
     cases don't count toward that ratio: the seed examples are in the

@@ -63,6 +63,13 @@ class ModelsConfig:
     dedup_batch_size: int = 0
     ad_detector_model: str = "ad-detector"
     ad_gate_enabled: bool = True
+    # A second model that scores only the items the ad detector wants to remove.
+    # Empty turns it off. It must be an Ollama "decision" model (/v1/systemone).
+    # "log" records its score and changes nothing. "apply" keeps an item whose
+    # ad probability is under the threshold.
+    ad_second_model: str = ""
+    ad_second_mode: str = "log"
+    ad_second_threshold: float = 0.5
     # Topic relevance classification is a judgment call, not prose generation —
     # defaults to rank_model (already a judgment-task model, already loaded)
     # rather than summarize_model, which is too weak for multi-clause prompts.
@@ -89,12 +96,17 @@ class TuningConfig:
     max_new_examples_per_day: int = 8
     learned_examples_per_class: int = 24
     max_rules_chars: int = 1500
+    # How long evidence, snapshots and reports are kept. It is also the window
+    # the ads gate draws earlier judged records from.
     evidence_days: int = 30
     # The most of today's records the ads gate scores, as a safety cap. It
     # equals max_items_per_run, so a normal day scores every record. Mistakes
     # and removals are always scored and fill it first; records that passed
     # fill the rest, never fewer than 20 of them.
     max_gate_today_cases: int = 300
+    # The most earlier judged records the ads gate also scores. Each costs one
+    # call to the live model and one to the candidate. 0 turns them off.
+    max_gate_past_cases: int = 600
 
 
 @dataclass
@@ -141,6 +153,12 @@ def _bool_env(env_value: str | None, default: bool) -> bool:
 
 
 _MODELS_FIELDS = {f.name for f in fields(ModelsConfig)}
+AD_SECOND_MODES = ("log", "apply")
+
+
+def _check_second(models: ModelsConfig, where: str) -> None:
+    if models.ad_second_mode not in AD_SECOND_MODES:
+        raise ValueError(f"{where}: ad_second_mode must be one of {AD_SECOND_MODES}, got {models.ad_second_mode!r}")
 
 
 def _load_topic_file(topic_path: Path, base_models: ModelsConfig) -> Topic:
@@ -186,6 +204,7 @@ def _load_topic_file(topic_path: Path, base_models: ModelsConfig) -> Topic:
     if models_raw:
         overrides = {k: v for k, v in models_raw.items() if k in _MODELS_FIELDS}
         kwargs["models"] = replace(base_models, **overrides)
+        _check_second(kwargs["models"], f"Topic {t['name']!r}")
 
     paths_raw = raw.get("paths", {})
     if "feeds_csv" in paths_raw:
@@ -237,7 +256,11 @@ def load_config(config_path: str | Path, env_file: str | Path | None = None) -> 
         # a judgment call, not prose generation. Unaffected by RANK_MODEL env
         # override unless CLASSIFY_MODEL is also left unset in the TOML.
         classify_model=os.environ.get("CLASSIFY_MODEL", models_raw.get("classify_model", rank_model)),
+        ad_second_model=str(models_raw.get("ad_second_model", "")),
+        ad_second_mode=str(models_raw.get("ad_second_mode", "log")),
+        ad_second_threshold=float(models_raw.get("ad_second_threshold", 0.5)),
     )
+    _check_second(models, "[models]")
 
     pipeline_raw = raw.get("pipeline", {})
     pipeline = PipelineConfig(
@@ -304,6 +327,7 @@ def load_config(config_path: str | Path, env_file: str | Path | None = None) -> 
         max_rules_chars=int(tuning_raw.get("max_rules_chars", tuning_defaults.max_rules_chars)),
         evidence_days=int(tuning_raw.get("evidence_days", tuning_defaults.evidence_days)),
         max_gate_today_cases=int(tuning_raw.get("max_gate_today_cases", tuning_defaults.max_gate_today_cases)),
+        max_gate_past_cases=int(tuning_raw.get("max_gate_past_cases", tuning_defaults.max_gate_past_cases)),
     )
 
     return Config(

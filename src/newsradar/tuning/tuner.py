@@ -1,7 +1,9 @@
 """`newsradar tune`: the run that judges the ad-gate and dedup decisions
 recorded on one or more days, gates a candidate against the live versions,
-applies what passes, and writes a report. A run that finishes without an error
-deletes the evidence it tuned on; a failed run keeps it for a rerun.
+applies what passes, and writes a report. Evidence stays for evidence_days. A run
+that finishes without an error saves the judge's verdicts next to it, so later
+runs don't judge those records again and the ads gate can score a candidate on
+them. A failed run saves no verdicts, so a rerun judges the same records.
 
 Both gates run before either part is applied. Any failed judge, second
 opinion, candidate build or gate call means nothing is applied for either
@@ -20,7 +22,8 @@ The ads gate lets a change keep ads from today's judged items, but only when
 every broken case is one of those and the change fixes at least
 KEPT_AD_FIX_RATIO cases per kept ad. Fixed seed examples don't count toward
 that ratio. News the candidate now removes, and any break in a base, learned
-or seed example, always block.
+or seed example, always block. Records judged in earlier runs follow the same
+rules as today's, except that fixing one is never the fix a change needs.
 """
 
 from __future__ import annotations
@@ -41,7 +44,16 @@ from newsradar.ad_detector.update_modelfile import (
 from newsradar.claude_cli import ClaudeCallError
 from newsradar.config import Config
 from newsradar.ollama_cli import OllamaNotFoundError, ollama_bin
-from newsradar.tuning.evidence import AdRecord, delete_evidence, evidence_dates, load_days, prune_evidence
+from newsradar.tuning.evidence import (
+    AdRecord,
+    DedupRecord,
+    JudgedAd,
+    evidence_dates,
+    load_days,
+    load_judged,
+    prune_evidence,
+    save_judged,
+)
 from newsradar.tuning.gate import KEPT_AD_FIX_RATIO, GateError
 from newsradar.tuning.gating import MAX_BLOCKERS_FOR_SECOND_OPINION, _GateSteps
 from newsradar.tuning.judge import (
@@ -221,14 +233,18 @@ class _Tuner(_GateSteps):
         self.live = live_model_name(config)
         self.candidate = candidate_model_name(config)
         self.candidate_attempted = False
+        self.past: list[tuple[AdRecord, bool]] = []  # records judged in earlier runs, with their labels
+        self.judged_now: dict[str, JudgedAd] = {}  # this run's verdicts, saved once the run ends well
+        self.judged_dedups: dict[str, str] = {}
 
     def run(self) -> None:
         seed_examples, seed_rules = load_seed(self.seed_dir) if self.seed_dir else ([], [])
         ads, dedups, bad = load_days(self.tuning.data_dir, self.dates)
         self.rep.bad_lines = bad
+        ads, dedups = self._split_judged(ads, dedups)
         if not ads and not dedups:
             self.rep.no_evidence = True
-            self.log(f"tune {self.date}: no evidence {self.rep.span()}")
+            self.log(f"tune {self.date}: no new evidence {self.rep.span()}")
             return
         self.log(f"tune {self.date}: loaded {len(ads)} ad records and {len(dedups)} dedup batches "
                  f"{self.rep.span()}")
@@ -253,6 +269,8 @@ class _Tuner(_GateSteps):
         self.log(f"tune {self.date}: second opinions for {sum(1 for v in judgement.verdicts if not v.correct)} "
                  f"ad mistakes")
         mistakes = self._second_opinions(records, judgement)
+        self._note_judged(records, judgement, mistakes, dedups)
+        self._score_second_check(records, judgement)
         ad_plan = self._plan_ads(records, judgement, mistakes, seed_examples, seed_rules)
         dedup_plan = self._plan_dedup(cases)
 
@@ -276,6 +294,56 @@ class _Tuner(_GateSteps):
             ad_plan if self.rep.ad_gate and self.rep.ad_gate.accepted else None,
             dedup_plan if self.rep.dedup_gate and self.rep.dedup_gate.accepted else None,
         )
+
+    def _split_judged(self, ads: list[AdRecord], dedups: list[DedupRecord],
+                      ) -> tuple[list[AdRecord], list[DedupRecord]]:
+        """Drop what an earlier run judged and load self.past from the whole
+        evidence window. A record seen again on a later day is judged again
+        when its label was disputed or the gate now contradicts it."""
+        window = evidence_dates(self.date, self.tuning.evidence_days + 1)
+        judged, judged_dedups = load_judged(self.tuning.data_dir, sorted({*window, *self.dates}))
+
+        def known(r: AdRecord) -> bool:
+            j = judged.get(r.key)
+            return j is not None and (r.date <= j.date or j.is_ad == (r.verdict == "ad"))
+
+        new_ads = [r for r in ads if not known(r)]
+        new_dedups = [d for d in dedups if d.key not in judged_dedups]
+        self.rep.already_judged = len(ads) - len(new_ads) + len(dedups) - len(new_dedups)
+        new_keys = {r.key for r in new_ads}
+        for r in load_days(self.tuning.data_dir, window)[0]:
+            j = judged.get(r.key)
+            if j is not None and j.is_ad is not None and j.visible and r.key not in new_keys:
+                self.past.append((r, j.is_ad))
+        return new_ads, new_dedups
+
+    def _note_judged(self, records: list[AdRecord], judgement: AdJudgement, mistakes: list[_Mistake],
+                     dedups: list[DedupRecord]) -> None:
+        dates = {r.key: r.date for r in records}
+        disputed = {m.record.key for m in mistakes if m.second is False}
+        self.judged_now = {v.key: JudgedAd(None if v.key in disputed else v.is_ad, v.visible_in_excerpt, dates[v.key])
+                           for v in judgement.verdicts}
+        self.judged_dedups = {d.key: d.date for d in dedups}
+
+    def _score_second_check(self, records: list[AdRecord], judgement: AdJudgement) -> None:
+        """Report how the second check's scores compare with the judge's labels."""
+        by_key = {r.key: r for r in records}
+        scored = [(by_key[v.key], self.judged_now[v.key].is_ad) for v in judgement.verdicts
+                  if by_key[v.key].second_score is not None]
+        if not scored:
+            return
+        limit = self.config.models.ad_second_threshold
+        kept = [(r, ad) for r, ad in scored if r.second_score < limit]
+        news, ads = [r for r, ad in kept if ad is False], [r for r, ad in kept if ad]
+        missed = [r for r, ad in scored if ad is False and r.second_score >= limit]
+        mode = self.config.models.ad_second_mode
+        self.rep.second_lines = [
+            f"It scored {len(scored)} items the ad detector removed. Under {limit:g} it keeps an item "
+            f"(mode now: {mode}).", ""]
+        for label, group in (("News it saves", news), ("Ads it lets through", ads), ("News it still loses", missed)):
+            self.rep.second_lines.append(f"- {label}: {len(group)}.")
+            self.rep.second_lines += [f'  - "{r.title}" ({r.source}), ad probability {r.second_score:.2f}'
+                                      for r in group]
 
     def _preflight(self) -> None:
         """Check, before any paid judge call, what the gate and the snapshot need
@@ -579,8 +647,9 @@ def run_tune(config: Config, date: str, log: Callable[[str], None] | None = None
     snapshot and learned examples carry date. Never raises once it starts:
     every failure ends up in the report. Raises ValueError when days < 1.
 
-    A run that ends without an error deletes the evidence folders it read,
-    whether or not the gates accepted a change. A failed run keeps them.
+    A run that ends without an error marks the records it read as judged,
+    whether or not the gates accepted a change. Evidence is deleted only when
+    it is older than evidence_days.
 
     seed_dir holds learned_ad_examples.json and/or learned_ad_rules.txt to
     propose alongside the judge's findings. The seed goes through the gate and
@@ -618,10 +687,13 @@ def run_tune(config: Config, date: str, log: Callable[[str], None] | None = None
         report.cleanup_lines.append(f"- Kept the evidence for a rerun ({report.span()}).")
     elif not report.no_evidence:
         try:
-            deleted = delete_evidence(config.tuning.data_dir, dates)
-            report.cleanup_lines.append(f"- Deleted the evidence this run tuned on: {', '.join(deleted)}.")
+            save_judged(config.tuning.data_dir, tuner.judged_now, tuner.judged_dedups)
+            report.cleanup_lines.append(
+                f"- Saved the judge's verdicts on {len(tuner.judged_now)} ad decisions. Their evidence stays "
+                f"for {config.tuning.evidence_days} days.")
         except Exception as exc:
-            report.cleanup_lines.append(f"- Could not delete the evidence this run tuned on: {exc}")
+            report.cleanup_lines.append(f"- Could not save the judge's verdicts, so the next run may judge "
+                                        f"these records again: {exc}")
     if tuner.candidate_attempted:
         try:
             remove_ollama_model(tuner.candidate)

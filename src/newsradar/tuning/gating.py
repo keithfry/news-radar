@@ -4,7 +4,7 @@ when a disputed case is dropped from the change.
 
 _GateSteps is a mixin for the run class in tuner.py, which supplies config,
 tuning, date, store, rep, log, live, candidate, candidate_attempted,
-seed_examples and the _second_ad and _second_dedup_groups calls.
+seed_examples, past and the _second_ad and _second_dedup_groups calls.
 """
 
 from __future__ import annotations
@@ -54,14 +54,14 @@ class _GateSteps:
 
     def _ad_cases(self, records: list[AdRecord], judgement: AdJudgement, mistakes: list[_Mistake],
                   plan: _AdPlan) -> tuple[list[Case], dict[str, AdRecord], set[str]]:
-        """Gate cases, today's case ids mapped to their records, and the ids of
+        """Gate cases, the judged scan case ids mapped to their records, and the ids of
         today cases whose label the planning second opinion already disputed.
 
         Every base, learned and seed example is a case. Of today's records,
         every mistake, removal, settled case and record behind a new example
         is a case. Records that passed fill what is left of
         max_gate_today_cases, picked by _sample_passed, and never fewer than
-        MIN_PASSED_SCORED of them."""
+        MIN_PASSED_SCORED of them. Earlier judged records come last, see _past_cases."""
         cases: list[Case] = []
         for prefix, examples in (("base", load_examples(BASE_EXAMPLES)), ("learned", self.store.ad_examples())):
             for e in examples:
@@ -102,8 +102,27 @@ class _GateSteps:
                               expected=expected, today_mistake=mistake,
                               countable=v.visible_in_excerpt if mistake else True, today=True))
             today[case_id] = record
+        for case, record in self._past_cases():
+            cases.append(case)
+            today[case.id] = record
         self.rep.case_titles.update({c.id: c.title for c in cases})
         return cases, today, settled
+
+    def _past_cases(self) -> list[tuple[Case, AdRecord]]:
+        """Cases from self.past, the (record, is_ad) pairs judged in earlier
+        runs, up to max_gate_past_cases. Removals and ads come first because
+        they are few and a change to the ad rules moves them most. News fills
+        the rest, picked by _sample_passed. They guard against regressions: a
+        fix of one never counts as the mistake a change must fix."""
+        cap = max(self.tuning.max_gate_past_cases, 0)
+        first = [(r, ad) for r, ad in self.past if ad or r.verdict == "ad"][-cap:] if cap else []
+        rest = [(r, ad) for r, ad in self.past if not ad and r.verdict != "ad"]
+        keep = _sample_passed([r.key for r, _ in rest], cap - len(first), self.date)
+        chosen = first + [(r, ad) for r, ad in rest if r.key in keep]
+        self.rep.past_line = (f"Ads gate: also scored {len(chosen)} of {len(self.past)} records judged in earlier "
+                              f"runs (max_gate_past_cases {cap}).") if self.past else ""
+        return [(Case(id=f"past:{r.key[:8]}", title=r.title, text=r.text_sent, expected=ad,
+                      today_mistake=False, countable=True, today=True), r) for r, ad in chosen]
 
     def _score_ads(self, cases: list[Case]) -> tuple[list[bool], list[bool]]:
         """(current_ok, candidate_ok) for the installed live and candidate models."""

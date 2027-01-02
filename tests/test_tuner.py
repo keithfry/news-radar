@@ -255,7 +255,7 @@ WRONG_MERGE = DedupCase(titles=["A launches X", "B raises money"], expected_grou
 
 def test_no_evidence_writes_short_report_and_applies_nothing(cfg):
     out = run_tune(cfg, DATE, log=lambda s: None)
-    assert not out.ads_applied and "no evidence" in out.report_path.read_text()
+    assert not out.ads_applied and "no new evidence" in out.report_path.read_text()
 
 
 def test_judge_failure_applies_nothing_and_reports(cfg, evidence, fakes):
@@ -364,33 +364,103 @@ def write_day(cfg, date, records):
     return day
 
 
-def test_days_window_judges_every_day_and_deletes_them(cfg, evidence, fakes):
+def test_days_window_judges_every_day_and_keeps_them(cfg, evidence, fakes):
     fakes.candidate_fixes_today_mistake()
     earlier = write_day(cfg, "2026-11-22", [ad_rec("k_mon_aaaaaaa", "not_ad", "Monday news", source="Decoder")])
     outside = write_day(cfg, "2026-11-21", [ad_rec("k_out_aaaaaaa", "not_ad", "Too old", source="Decoder")])
     out = run_tune(cfg, DATE, log=lambda s: None, days=2)
     judged = {r.key for r in fakes.judged}
     assert "k_mon_aaaaaaa" in judged and "k_fp_aaaaaaaa" in judged and "k_out_aaaaaaa" not in judged
-    assert not evidence.exists() and not earlier.exists() and outside.exists()
+    assert evidence.exists() and earlier.exists() and outside.exists()
     text = out.report_path.read_text()
-    assert "2026-11-22 to 2026-11-23" in text and "Deleted the evidence this run tuned on: 2026-11-22, 2026-11-23" in text
+    assert "2026-11-22 to 2026-11-23" in text and "Their evidence stays for 30 days" in text
 
 
-def test_successful_run_deletes_the_evidence_it_tuned_on(cfg, evidence, fakes):
+def test_finished_run_is_not_judged_again(cfg, evidence, fakes):
     fakes.candidate_breaks_a_base_example()  # rejected is still a finished run
     run_tune(cfg, DATE, log=lambda s: None)
-    assert not evidence.exists()
+    fakes.judged = []
+    text = run_tune(cfg, DATE, log=lambda s: None).report_path.read_text()
+    assert evidence.exists() and fakes.judged == []
+    assert "no new evidence" in text and "4 decisions were judged in an earlier run" in text  # 3 ads, 1 dedup
+
+
+NEXT = "2026-11-30"
+
+
+def _next_week(cfg, fakes, records):
+    """Judge DATE, then tune a later day whose one mistake the candidate fixes."""
+    run_tune(cfg, DATE, log=lambda s: None)
+    fakes.ad_case_ids.clear()
+    fakes.mistakes["k_new_aaaaaaa"] = (False, True)
+    write_day(cfg, NEXT, [ad_rec("k_new_aaaaaaa", "ad", "New false removal")] + records)
+    fakes.candidate_fixes_today_mistake()
+    return run_tune(cfg, NEXT, log=lambda s: None, days=7)
+
+
+def test_gate_scores_records_judged_in_earlier_runs(cfg, evidence, fakes):
+    out = _next_week(cfg, fakes, [])
+    assert [r.key for r in fakes.judged] == ["k_new_aaaaaaa"]
+    assert {c for c in fakes.ad_case_ids if c.startswith("past:")} == {"past:k_ok_aaa", "past:k_fp_aaa", "past:k_ad_aaa"}
+    assert out.ads_applied and "also scored 3 of 3 records judged in earlier runs" in out.report_path.read_text()
+
+
+def test_losing_earlier_news_blocks_the_change(cfg, evidence, fakes):
+    fakes.candidate_break_ids = {"past:k_ok_aaa"}
+    fakes.second_ad_answers["k_ok_aaaaaaaa"] = False  # the second opinion agrees it is news
+    out = _next_week(cfg, fakes, [])
+    assert not out.ads_applied and "regression on 1 case(s): past:k_ok_aaa" in out.report_path.read_text()
+
+
+def test_past_cases_respect_the_cap_removals_first(cfg, evidence, fakes):
+    cfg.tuning.max_gate_past_cases = 2
+    _next_week(cfg, fakes, [])
+    assert {c for c in fakes.ad_case_ids if c.startswith("past:")} == {"past:k_fp_aaa", "past:k_ad_aaa"}
+    cfg.tuning.max_gate_past_cases = 0
+    shutil.rmtree(store(cfg).root)
+    (cfg.tuning.data_dir / "evidence" / NEXT / "judged.json").unlink()
+    fakes.ad_case_ids.clear()
+    run_tune(cfg, NEXT, log=lambda s: None)
+    assert fakes.ad_case_ids and not [c for c in fakes.ad_case_ids if c.startswith("past:")]
+
+
+def test_disputed_and_hidden_labels_are_not_past_cases(cfg, evidence, fakes):
+    fakes.judge_proposes_ad_example()
+    fakes.second_opinion_ad = False  # disputes k_ok
+    fakes.mistakes["k_fp_aaaaaaaa"] = (False, False)  # the excerpt doesn't show the answer
+    _next_week(cfg, fakes, [])
+    assert {c for c in fakes.ad_case_ids if c.startswith("past:")} == {"past:k_ad_aaa"}
+
+
+def test_record_seen_again_is_rejudged_only_when_the_gate_contradicts_its_label(cfg, evidence, fakes):
+    _next_week(cfg, fakes, [ad_rec("k_ok_aaaaaaaa", "ad", "OpenAI ships a model"),  # judged news, now removed
+                            ad_rec("k_ad_aaaaaaaa", "ad", "Refer a friend and win")])
+    assert {r.key for r in fakes.judged} == {"k_new_aaaaaaa", "k_ok_aaaaaaaa"}
+
+
+def test_report_scores_the_second_check_against_the_judge(cfg, evidence, fakes):
+    fp, ad = ad_rec("k_fp2_aaaaaaa", "ad", "Saved story"), ad_rec("k_ad2_aaaaaaa", "ad", "Slipped pitch")
+    lost = ad_rec("k_fp3_aaaaaaa", "ad", "Lost story")
+    fp.second_score, ad.second_score, lost.second_score = 0.2, 0.3, 0.8
+    fakes.mistakes |= {"k_fp2_aaaaaaa": (False, True), "k_fp3_aaaaaaa": (False, True)}
+    _add_records(evidence, [fp, ad, lost])
+    text = run_tune(cfg, DATE, log=lambda s: None).report_path.read_text()
+    assert "## Second check" in text and "It scored 3 items" in text
+    for line in ('News it saves: 1.\n  - "Saved story"', 'Ads it lets through: 1.\n  - "Slipped pitch"',
+                 'News it still loses: 1.\n  - "Lost story"'):
+        assert line in text
 
 
 def test_failed_run_keeps_its_evidence_for_a_rerun(cfg, evidence, fakes):
     fakes.judge_error = JudgeError("rate limited")
     out = run_tune(cfg, DATE, log=lambda s: None)
     assert evidence.exists() and "Kept the evidence for a rerun" in out.report_path.read_text()
+    assert not (evidence / "judged.json").exists()
 
 
 def test_no_evidence_in_a_window_says_so(cfg):
     text = run_tune(cfg, DATE, log=lambda s: None, days=7).report_path.read_text()
-    assert "no evidence from 2026-11-17 to 2026-11-23" in text
+    assert "no new evidence from 2026-11-17 to 2026-11-23" in text
 
 
 def test_days_must_be_at_least_one(cfg):
@@ -1284,7 +1354,6 @@ def test_gate_samples_passed_records_up_to_the_cap_and_keeps_mistakes_and_remova
     cfg.tuning.max_gate_today_cases = 25  # 3 always scored, so 22 of the 30 passed records
     fakes.judge_proposes_ad_example()  # k_ok, which the gate kept, is now a missed ad
     fakes.candidate_fixes_today_mistake()
-    saved = {f.name: f.read_text() for f in evidence.iterdir()}  # the run deletes what it tuned on
     out = run_tune(cfg, DATE, log=lambda s: None)
     gated = {c for c in fakes.ad_case_ids if c.startswith("today:")}
     sampled = gated - ALWAYS
@@ -1293,9 +1362,7 @@ def test_gate_samples_passed_records_up_to_the_cap_and_keeps_mistakes_and_remova
 
     fakes.ad_case_ids.clear()
     shutil.rmtree(store(cfg).root)  # forget the first run's examples, so the rerun gates again
-    evidence.mkdir(parents=True)
-    for name, text in saved.items():
-        (evidence / name).write_text(text)
+    (evidence / "judged.json").unlink()  # and its verdicts, so it judges again
     run_tune(cfg, DATE, log=lambda s: None)
     assert {c for c in fakes.ad_case_ids if c.startswith("today:k_n")} == sampled  # same sample every run
 

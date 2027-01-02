@@ -5,6 +5,7 @@
 ```
 item received
   → classify_ad()           LLM gate (ad-detector model)
+  → second_check_ad()       optional, only for items classify_ad() wants to remove
   → classify_ai()           relevance check (only for non-keyword items)
   → summarize()             only runs if item passed both checks
 ```
@@ -26,6 +27,19 @@ items a day. Removals past that cap are not judged.
 
 arXiv items skip the ad gate. Each verdict is remembered for the run, so emails
 and linked articles are checked once, not once per topic.
+
+## Second check
+
+A second model can score the items the ad detector wants to remove. It is off unless
+`[models] ad_second_model` names an Ollama decision model, such as
+`ollama/nemotron-3.5-decision:8b-nvfp4`. It gives a probability that the item is an ad.
+
+- `ad_second_mode = "log"` (the default) records the score in the evidence and changes nothing.
+- `ad_second_mode = "apply"` keeps an item that scores under `ad_second_threshold` (0.5).
+
+If the call fails, the detector's verdict stands. The evidence always holds the detector's
+own verdict, so the tuner still learns from mistakes the second check catches. The
+tuning report's "Second check" section counts the news it saves and the ads it lets through.
 
 ## Ad Categories the Gate Catches
 
@@ -86,15 +100,16 @@ repo. `.gitignore` excludes it, so learned data is never committed.
 | `data/tuning/build/` | Scratch space for candidate builds, deleted at the end of each run |
 
 Learned example links are cut to `scheme://host/` and summaries to 200 characters,
-so nothing sensitive from a URL is stored. A run that ends without an error deletes the
-evidence days it tuned on, whether or not a gate accepted a change. A failed run keeps
-them for a rerun. Evidence, snapshots and reports older than `evidence_days` (30) are
+so nothing sensitive from a URL is stored. A run that ends without an error saves the
+judge's verdicts in `data/evidence/DATE/judged.json`, whether or not a gate accepted a
+change, and later runs skip those records. A failed run saves no verdicts, so a rerun
+judges the same records. Evidence, snapshots and reports older than `evidence_days` (30) are
 deleted. The newest snapshot is always kept.
 
 ### Kept ads
 
 The ads gate normally rejects a change that breaks any case the live model gets right.
-One kind of break may pass: one of today's items labeled an ad, which the live model
+One kind of break may pass: one of today's or an earlier run's judged items labeled an ad, which the live model
 removes and the candidate keeps. A today item's label is the judge's verdict, except
 when the second opinion disputed the judge's call on it. That case is settled, and its
 label is the gate's own verdict. The change still passes only if every
@@ -116,7 +131,12 @@ The ads gate scores the live and candidate models on these cases:
 - of today's records, every mistake, every removal (verdict "ad"), every record whose
   label a second opinion settled, and every record behind a new example;
 - every record that passed the gate, up to `[tuning] max_gate_today_cases` (300) of
-  today's cases in all.
+  today's cases in all;
+- records judged in earlier runs, from the last `evidence_days` (30), up to
+  `[tuning] max_gate_past_cases` (600). Removals and ads come first and a sample of the
+  news fills the rest. Records whose label a second opinion disputed, or whose excerpt
+  doesn't show the answer, are left out. Fixing one never counts as the mistake a
+  change must fix. Each costs about 2 seconds per model.
 
 The default cap of 300 equals `max_items_per_run`, so on a normal day the gate scores
 every judged record. A record left out of the gate is news the candidate could start

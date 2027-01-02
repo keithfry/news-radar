@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 
 TEXT_SENT_CHARS = 1000
 TEXT_FULL_CHARS = 4000
+JUDGED_FILE = "judged.json"  # in each day's folder, next to the topics' .jsonl files
 
 
 @dataclass
@@ -31,6 +32,16 @@ class AdRecord:
     verdict: str  # "ad" or "not_ad"
     reason: str
     model: str
+    second_score: float | None = None  # the second check's ad probability, when it ran
+
+
+@dataclass
+class JudgedAd:
+    """What the judge said about one record, kept so later runs can score
+    models on it without paying for it again."""
+    is_ad: bool | None  # None when the second opinion disputed the judge
+    visible: bool  # false when the excerpt doesn't show the answer
+    date: str  # the evidence day the judged record came from
 
 
 @dataclass
@@ -64,7 +75,7 @@ class EvidenceRecorder:
 
     def record_ad(
         self, *, topic: str, item: dict, title: str, text: str, source_type: str,
-        verdict: str, reason: str, model: str,
+        verdict: str, reason: str, model: str, second_score: float | None = None,
     ) -> None:
         """Never raises: a recorder bug must not stop the scan."""
         try:
@@ -79,7 +90,7 @@ class EvidenceRecorder:
                     link=item.get("link", ""), source=item.get("source", ""),
                     source_type=source_type, text_sent=text_sent,
                     text_full=text[:TEXT_FULL_CHARS], verdict=verdict,
-                    reason=reason, model=model,
+                    reason=reason, model=model, second_score=second_score,
                 )
                 self._append(topic, {"kind": "ad", **asdict(rec)})
         except Exception as exc:
@@ -154,16 +165,47 @@ def evidence_dates(end: str, days: int) -> list[str]:
     return [(last - timedelta(days=n)).isoformat() for n in range(days - 1, -1, -1)]
 
 
-def delete_evidence(data_dir: Path, dates: list[str]) -> list[str]:
-    """Delete the evidence folders of the given days. Returns the dates removed."""
-    root = Path(data_dir) / "evidence"
-    removed: list[str] = []
+def save_judged(data_dir: Path, ads: dict[str, JudgedAd], dedups: dict[str, str]) -> None:
+    """Add verdicts to the judged file of each record's day, so they are pruned
+    with that day's evidence. dedups maps a judged batch's key to its day."""
+    days: dict[str, dict] = {}
+    for key, j in ads.items():
+        days.setdefault(j.date, {"ads": {}, "dedup": []})["ads"][key] = {"is_ad": j.is_ad, "visible": j.visible}
+    for key, date in dedups.items():
+        days.setdefault(date, {"ads": {}, "dedup": []})["dedup"].append(key)
+    for date, new in days.items():
+        path = Path(data_dir) / "evidence" / date / JUDGED_FILE
+        old = _read_judged(path)
+        data = {"ads": {**old["ads"], **new["ads"]}, "dedup": sorted({*old["dedup"], *new["dedup"]})}
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+        tmp.replace(path)
+
+
+def _read_judged(path: Path) -> dict:
+    """The file's contents, or empty ones when it is missing or damaged. Losing
+    it only means those records are judged again."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {"ads": dict(data["ads"]), "dedup": list(data["dedup"])}
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        log.warning("ignoring the damaged %s: %s: %s", path, type(exc).__name__, exc)
+    return {"ads": {}, "dedup": []}
+
+
+def load_judged(data_dir: Path, dates: list[str]) -> tuple[dict[str, JudgedAd], set[str]]:
+    """(judged ads by record key, judged dedup keys) for the days. The latest day wins."""
+    ads: dict[str, JudgedAd] = {}
+    dedups: set[str] = set()
     for date in sorted(dates):
-        d = root / date
-        if d.is_dir():
-            shutil.rmtree(d)
-            removed.append(date)
-    return removed
+        data = _read_judged(Path(data_dir) / "evidence" / date / JUDGED_FILE)
+        dedups.update(data["dedup"])
+        for key, v in data["ads"].items():
+            if isinstance(v, dict) and v.get("is_ad") in (True, False, None):
+                ads[key] = JudgedAd(is_ad=v.get("is_ad"), visible=bool(v.get("visible", True)), date=date)
+    return ads, dedups
 
 
 def prune_evidence(data_dir: Path, today: str, keep_days: int) -> list[str]:
