@@ -30,12 +30,12 @@ and linked articles are checked once, not once per topic.
 
 ## Second check
 
-A second model can score the items the ad detector wants to remove. It is off unless
-`[models] ad_second_model` names an Ollama decision model, such as
+A second model can score the items the ad detector wants to remove. To turn it on, set
+`[models] ad_second_model`. Without it there is no second pass. The setting names an Ollama decision model, such as
 `ollama/nemotron-3.5-decision:8b-nvfp4`. It gives a probability that the item is an ad.
 
-- `ad_second_mode = "log"` (the default) records the score in the evidence and changes nothing.
-- `ad_second_mode = "apply"` keeps an item that scores under `ad_second_threshold` (0.5).
+- `ad_second_mode = "apply"` (the default) keeps an item that scores under `ad_second_threshold` (0.5).
+- `ad_second_mode = "log"` records the score in the evidence and changes nothing.
 
 If the call fails, the detector's verdict stands. The evidence always holds the detector's
 own verdict, so the tuner still learns from mistakes the second check catches. The

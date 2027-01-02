@@ -53,6 +53,12 @@ dedup_model = "ollama/llama3.2"
 dedup_batch_size = 0
 ad_detector_model = "ollama/ad-detector"
 ad_gate_enabled = true
+# Optional second pass on the items the ad detector wants to remove. Name an
+# Ollama decision model to turn it on; it keeps an item it scores under the
+# threshold. Set the mode to "log" to record scores without acting on them.
+# ad_second_model = "ollama/nemotron-3.5-decision:8b-nvfp4"
+# ad_second_mode = "apply"
+# ad_second_threshold = 0.5
 
 [pipeline]
 lookback_hours = 24

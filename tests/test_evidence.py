@@ -113,6 +113,14 @@ def test_second_check_decides_only_in_apply_mode_and_evidence_keeps_the_detector
     assert (removed == []) is kept
 
 
+def test_naming_a_second_model_is_enough_to_use_it(monkeypatch, tmp_path, _clean_cache):
+    monkeypatch.setattr(cli, "classify_ad", lambda *a: (True, "pitch"))
+    monkeypatch.setattr(cli, "second_check_ad", lambda *a: 0.1)
+    removed: list[dict] = []
+    _scan(monkeypatch, tmp_path, {"title": "T", "body": "b", "source": "X"}, removed=removed, ad_second_model="d")
+    assert removed == []
+
+
 @pytest.mark.parametrize("is_ad, model", [(False, "ollama/decider"), (True, "")])
 def test_second_check_skips_kept_items_and_is_off_without_a_model(monkeypatch, tmp_path, _clean_cache, is_ad, model):
     monkeypatch.setattr(cli, "classify_ad", lambda *a: (is_ad, ""))

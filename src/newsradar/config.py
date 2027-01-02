@@ -64,11 +64,11 @@ class ModelsConfig:
     ad_detector_model: str = "ad-detector"
     ad_gate_enabled: bool = True
     # A second model that scores only the items the ad detector wants to remove.
-    # Empty turns it off. It must be an Ollama "decision" model (/v1/systemone).
-    # "log" records its score and changes nothing. "apply" keeps an item whose
-    # ad probability is under the threshold.
+    # Naming one turns the second pass on; empty means no second pass. It must be
+    # an Ollama "decision" model (/v1/systemone). "apply" keeps an item whose ad
+    # probability is under the threshold. "log" only records the score.
     ad_second_model: str = ""
-    ad_second_mode: str = "log"
+    ad_second_mode: str = "apply"
     ad_second_threshold: float = 0.5
     # Topic relevance classification is a judgment call, not prose generation —
     # defaults to rank_model (already a judgment-task model, already loaded)
@@ -257,7 +257,7 @@ def load_config(config_path: str | Path, env_file: str | Path | None = None) -> 
         # override unless CLASSIFY_MODEL is also left unset in the TOML.
         classify_model=os.environ.get("CLASSIFY_MODEL", models_raw.get("classify_model", rank_model)),
         ad_second_model=str(models_raw.get("ad_second_model", "")),
-        ad_second_mode=str(models_raw.get("ad_second_mode", "log")),
+        ad_second_mode=str(models_raw.get("ad_second_mode", "apply")),
         ad_second_threshold=float(models_raw.get("ad_second_threshold", 0.5)),
     )
     _check_second(models, "[models]")
